@@ -1,0 +1,24 @@
+# Gizli anahtarlar ve ortam dosyaları: asla GitHub'a gitmez
+.env
+.env.*
+!.env.example
+*.secret
+*.key
+.stellar/
+.soroban/
+identity/
+
+# Rust
+target/
+**/*.rs.bk
+
+# Node
+node_modules/
+dist/
+build/
+*.log
+
+# Sistem / editör
+.DS_Store
+.idea/
+.vscode/
