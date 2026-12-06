@@ -19,8 +19,10 @@ cargo test
 ```
 
 ## Sözleşme: wasm derleme
+
+Stellar CLI 30+ gerekir (`stellar --version`).
 ```bash
 rustup target add wasm32v1-none
 cd contracts
-cargo build --release --target wasm32v1-none
+stellar contract build
 ```
