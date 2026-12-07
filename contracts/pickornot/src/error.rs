@@ -11,4 +11,6 @@ pub enum Error {
     NotInitialized = 2,
     /// Depozito veya sorgu ücreti sıfır/negatif.
     InvalidConfig = 3,
+    /// Bu numara için zaten bir kayıt var (v1: numara başına tek etiket).
+    AlreadyLabeled = 4,
 }
