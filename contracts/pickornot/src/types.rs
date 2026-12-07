@@ -1,0 +1,69 @@
+use soroban_sdk::{contracttype, Address, BytesN};
+
+/// Gelir paylaşımı (baz puan, 10_000 = %100).
+/// Sorgu ücretinin %80'i etiketleyene, kalan %20'si platforma gider.
+pub const TAGGER_SHARE_BPS: u32 = 8_000;
+pub const BPS_DENOMINATOR: u32 = 10_000;
+
+/// Numaranın zincirdeki kimliği: sunucunun hesapladığı HMAC-SHA256 (32 bayt).
+/// Ham numara veya düz hash ASLA zincire yazılmaz.
+pub type PhoneKey = BytesN<32>;
+
+/// Etiket türü. Yalnızca spam/dolandırıcı; şahıs etiketlenmez.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Category {
+    Spam,
+    Scam,
+}
+
+/// Etiketin yaşam döngüsü.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum LabelStatus {
+    /// Geçerli; sorgularda döner, etiketleyen kazanır.
+    Active,
+    /// İtiraz edildi; hakem kararı bekleniyor.
+    Challenged,
+    /// Haksız bulundu; depozito yandı, sorgularda dönmez.
+    Removed,
+}
+
+/// Bir numara için kayıt (v1: numara başına tek etiket).
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Label {
+    pub tagger: Address,
+    pub category: Category,
+    /// Kilitlenen depozito miktarı (token'ın en küçük birimi).
+    pub deposit: i128,
+    /// Ledger zaman damgası (saniye).
+    pub created_at: u64,
+    pub status: LabelStatus,
+}
+
+/// Sözleşme ayarları; init'te bir kez yazılır.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct Config {
+    /// Ödeme token'ı (Testnet'te XLM'nin Stellar Asset Contract adresi).
+    pub token: Address,
+    /// Etiketleyenin kilitlediği depozito.
+    pub deposit: i128,
+    /// Sorgu başı ücret.
+    pub query_fee: i128,
+}
+
+/// Depolama anahtarları.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum DataKey {
+    /// Hakem/yönetici hesabı (instance).
+    Admin,
+    /// Ayarlar (instance).
+    Config,
+    /// Numara kaydı (persistent).
+    Label(PhoneKey),
+    /// Etiketleyenin çekilmemiş kazancı (persistent).
+    Earnings(Address),
+}
