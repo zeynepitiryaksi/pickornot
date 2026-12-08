@@ -54,6 +54,28 @@ pub struct Config {
     pub query_fee: i128,
 }
 
+/// Sorgu emanetinin durumu.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum QueryStatus {
+    /// Ücret emanette; sunucu sonuçlandırmayı bekliyor.
+    Open,
+    /// Kayıt bulundu; ücret 80/20 dağıtıldı.
+    Charged,
+    /// Kayıt yok (veya aktif değil); ücret iade edildi.
+    Refunded,
+}
+
+/// Bir sorgunun ödeme kaydı. Nonce tekrar kullanılamaz.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct QueryRecord {
+    pub payer: Address,
+    /// Emanete alınan ücret (o anki query_fee).
+    pub amount: i128,
+    pub status: QueryStatus,
+}
+
 /// Depolama anahtarları.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -66,4 +88,8 @@ pub enum DataKey {
     Label(PhoneKey),
     /// Etiketleyenin çekilmemiş kazancı (persistent).
     Earnings(Address),
+    /// Sorgu emaneti, kullanıcının seçtiği 32 baytlık nonce ile (persistent).
+    Query(BytesN<32>),
+    /// Platformun çekilmemiş payı (persistent).
+    PlatformEarnings,
 }

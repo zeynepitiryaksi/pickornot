@@ -13,4 +13,10 @@ pub enum Error {
     InvalidConfig = 3,
     /// Bu numara için zaten bir kayıt var (v1: numara başına tek etiket).
     AlreadyLabeled = 4,
+    /// Bu nonce ile zaten bir sorgu açılmış (ödeme tekrar kullanılamaz).
+    NonceUsed = 5,
+    /// Böyle bir sorgu yok.
+    QueryNotFound = 6,
+    /// Sorgu zaten sonuçlandırılmış (ücret alındı veya iade edildi).
+    QueryAlreadySettled = 7,
 }
