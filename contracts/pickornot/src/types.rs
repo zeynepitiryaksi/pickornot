@@ -5,6 +5,10 @@ use soroban_sdk::{contracttype, Address, BytesN};
 pub const TAGGER_SHARE_BPS: u32 = 8_000;
 pub const BPS_DENOMINATOR: u32 = 10_000;
 
+/// İtiraz süresi: etiket eklendikten sonra 7 gün. Bu sürede itiraz edilebilir;
+/// süre dolunca (ve itiraz yoksa) etiketleyen depozitosunu geri çekebilir.
+pub const CHALLENGE_WINDOW_SECS: u64 = 7 * 24 * 60 * 60;
+
 /// Numaranın zincirdeki kimliği: sunucunun hesapladığı HMAC-SHA256 (32 bayt).
 /// Ham numara veya düz hash ASLA zincire yazılmaz.
 pub type PhoneKey = BytesN<32>;
@@ -76,6 +80,14 @@ pub struct QueryRecord {
     pub status: QueryStatus,
 }
 
+/// Açık bir itirazın kaydı. İtiraz eden, etiketleyenle aynı miktarda depozito yatırır.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChallengeRecord {
+    pub challenger: Address,
+    pub deposit: i128,
+}
+
 /// Depolama anahtarları.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -92,4 +104,6 @@ pub enum DataKey {
     Query(BytesN<32>),
     /// Platformun çekilmemiş payı (persistent).
     PlatformEarnings,
+    /// Açık itiraz, numara anahtarıyla (persistent).
+    Challenge(PhoneKey),
 }

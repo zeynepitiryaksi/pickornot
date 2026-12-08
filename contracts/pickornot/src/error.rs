@@ -21,4 +21,18 @@ pub enum Error {
     QueryAlreadySettled = 7,
     /// Çekilecek kazanç yok.
     NothingToClaim = 8,
+    /// Bu anahtar için etiket yok.
+    LabelNotFound = 9,
+    /// Etiket aktif değil (zaten itirazda ya da kaldırılmış).
+    NotChallengeable = 10,
+    /// İtiraz süresi doldu.
+    ChallengeWindowClosed = 11,
+    /// Etiketleyen kendi etiketine itiraz edemez.
+    SelfChallenge = 12,
+    /// Etiket itirazda değil; çözülecek bir şey yok.
+    NotChallenged = 13,
+    /// Depozito iade edilemez (etiket aktif değil ya da zaten iade edildi).
+    DepositNotReleasable = 14,
+    /// İtiraz süresi henüz dolmadı; depozito kilitli.
+    ChallengeWindowOpen = 15,
 }
