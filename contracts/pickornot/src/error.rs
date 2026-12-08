@@ -19,4 +19,6 @@ pub enum Error {
     QueryNotFound = 6,
     /// Sorgu zaten sonuçlandırılmış (ücret alındı veya iade edildi).
     QueryAlreadySettled = 7,
+    /// Çekilecek kazanç yok.
+    NothingToClaim = 8,
 }
