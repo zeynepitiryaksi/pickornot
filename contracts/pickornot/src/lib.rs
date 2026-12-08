@@ -7,8 +7,8 @@ use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env};
 
 pub use error::Error;
 pub use types::{
-    Category, Config, DataKey, Label, LabelStatus, PhoneKey, QueryRecord, QueryStatus,
-    BPS_DENOMINATOR, TAGGER_SHARE_BPS,
+    Category, ChallengeRecord, Config, DataKey, Label, LabelStatus, PhoneKey, QueryRecord,
+    QueryStatus, BPS_DENOMINATOR, CHALLENGE_WINDOW_SECS, TAGGER_SHARE_BPS,
 };
 
 /// Testnet'te ~5 sn/ledger: günde yaklaşık 17_280 ledger.
@@ -203,7 +203,7 @@ impl PickOrNot {
     }
 
     /// Etiketleyen biriken kazancının tamamını çeker; çekilen miktarı döndürür.
-    /// Depozito buradan ÇIKMAZ (itiraz süreci adım 6'da).
+    /// Depozito buradan çıkmaz (bkz. release_deposit); itiraz ödülleri buradan çekilir.
     pub fn claim(env: Env, tagger: Address) -> Result<i128, Error> {
         tagger.require_auth();
 
@@ -244,6 +244,117 @@ impl PickOrNot {
             &amount,
         );
         Ok(amount)
+    }
+
+    /// Haksız olduğunu düşündüğün etikete itiraz et. Etiketleyenle aynı miktarda
+    /// depozito kilitlenir. Yalnızca itiraz süresi içinde ve aktif etikete yapılır.
+    pub fn challenge(env: Env, challenger: Address, key: PhoneKey) -> Result<(), Error> {
+        challenger.require_auth();
+
+        let config = Self::config(env.clone())?;
+        let label_key = DataKey::Label(key.clone());
+        let persistent = env.storage().persistent();
+        let mut label: Label = persistent.get(&label_key).ok_or(Error::LabelNotFound)?;
+        if label.status != LabelStatus::Active {
+            return Err(Error::NotChallengeable);
+        }
+        if label.tagger == challenger {
+            return Err(Error::SelfChallenge);
+        }
+        if env.ledger().timestamp() >= label.created_at + CHALLENGE_WINDOW_SECS {
+            return Err(Error::ChallengeWindowClosed);
+        }
+
+        token::Client::new(&env, &config.token).transfer(
+            &challenger,
+            env.current_contract_address(),
+            &config.deposit,
+        );
+
+        label.status = LabelStatus::Challenged;
+        persistent.set(&label_key, &label);
+        let challenge_key = DataKey::Challenge(key);
+        persistent.set(
+            &challenge_key,
+            &ChallengeRecord {
+                challenger,
+                deposit: config.deposit,
+            },
+        );
+        persistent.extend_ttl(&label_key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        persistent.extend_ttl(&challenge_key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        Ok(())
+    }
+
+    /// Hakem (v1: admin) itirazı sonuçlandırır.
+    /// - `label_is_unfair = true`: etiket kaldırılır; etiketleyenin depozitosu yanar
+    ///   (yarısı itiraz edene, yarısı platforma); itiraz edenin depozitosu iade edilir.
+    /// - `label_is_unfair = false`: etiket aktif kalır; itiraz edenin depozitosu platforma gider.
+    ///
+    /// Tüm ödemeler kazanç olarak yazılır; `claim` / `withdraw_platform` ile çekilir.
+    pub fn resolve(env: Env, key: PhoneKey, label_is_unfair: bool) -> Result<(), Error> {
+        let admin = Self::admin(env.clone())?;
+        admin.require_auth();
+
+        let persistent = env.storage().persistent();
+        let label_key = DataKey::Label(key.clone());
+        let challenge_key = DataKey::Challenge(key);
+        let mut label: Label = persistent.get(&label_key).ok_or(Error::LabelNotFound)?;
+        if label.status != LabelStatus::Challenged {
+            return Err(Error::NotChallenged);
+        }
+        let challenge: ChallengeRecord =
+            persistent.get(&challenge_key).ok_or(Error::NotChallenged)?;
+
+        if label_is_unfair {
+            let reward = label.deposit / 2;
+            let to_platform = label.deposit - reward;
+            label.status = LabelStatus::Removed;
+            label.deposit = 0;
+            credit(
+                &env,
+                &DataKey::Earnings(challenge.challenger),
+                challenge.deposit + reward,
+            );
+            credit(&env, &DataKey::PlatformEarnings, to_platform);
+        } else {
+            label.status = LabelStatus::Active;
+            credit(&env, &DataKey::PlatformEarnings, challenge.deposit);
+        }
+        persistent.set(&label_key, &label);
+        persistent.remove(&challenge_key);
+        Ok(())
+    }
+
+    /// İtiraz süresi dolduktan sonra, itirazda olmayan etiketin depozitosunu
+    /// etiketleyene geri öder. Miktarı döndürür.
+    pub fn release_deposit(env: Env, key: PhoneKey) -> Result<i128, Error> {
+        let config = Self::config(env.clone())?;
+        let label_key = DataKey::Label(key);
+        let persistent = env.storage().persistent();
+        let mut label: Label = persistent.get(&label_key).ok_or(Error::LabelNotFound)?;
+        label.tagger.require_auth();
+
+        if label.status != LabelStatus::Active || label.deposit <= 0 {
+            return Err(Error::DepositNotReleasable);
+        }
+        if env.ledger().timestamp() < label.created_at + CHALLENGE_WINDOW_SECS {
+            return Err(Error::ChallengeWindowOpen);
+        }
+
+        let amount = label.deposit;
+        label.deposit = 0;
+        persistent.set(&label_key, &label);
+        token::Client::new(&env, &config.token).transfer(
+            &env.current_contract_address(),
+            &label.tagger,
+            &amount,
+        );
+        Ok(amount)
+    }
+
+    pub fn get_challenge(env: Env, key: PhoneKey) -> Option<ChallengeRecord> {
+        env.storage().persistent().get(&DataKey::Challenge(key))
     }
 
     pub fn get_query(env: Env, nonce: BytesN<32>) -> Option<QueryRecord> {

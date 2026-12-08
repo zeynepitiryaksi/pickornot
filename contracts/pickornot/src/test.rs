@@ -119,6 +119,7 @@ struct Funded<'a> {
     admin: Address,
     tagger: Address,
     payer: Address,
+    challenger: Address,
 }
 
 /// Başlatılmış sözleşme + gerçek token + bakiyesi olan bir etiketleyen.
@@ -134,6 +135,8 @@ fn funded<'a>() -> Funded<'a> {
     let sac_client = token::StellarAssetClient::new(&env, &token_addr);
     sac_client.mint(&tagger, &(DEPOSIT * 3));
     sac_client.mint(&payer, &(FEE * 5));
+    let challenger = Address::generate(&env);
+    sac_client.mint(&challenger, &(DEPOSIT * 3));
 
     let id = env.register(PickOrNot, ());
     let client = PickOrNotClient::new(&env, &id);
@@ -148,6 +151,7 @@ fn funded<'a>() -> Funded<'a> {
         admin,
         tagger,
         payer,
+        challenger,
     }
 }
 
@@ -532,4 +536,248 @@ fn contract_keeps_exactly_the_deposit_after_all_payouts() {
 
     // Ücretin tamamı dağıtıldı; kalan para yalnızca kilitli depozito.
     assert_eq!(f.token.balance(&f.client.address), DEPOSIT);
+}
+
+// ---------------------------------------------------------------------
+// challenge / resolve / release_deposit
+// ---------------------------------------------------------------------
+
+/// Etiketli (Active) bir numara hazırlar.
+fn labeled(f: &Funded, byte: u8) -> PhoneKey {
+    let k = key(&f.env, byte);
+    f.client.add_label(&f.tagger, &k, &Category::Scam);
+    k
+}
+
+#[test]
+fn challenge_locks_deposit_and_marks_challenged() {
+    let f = funded();
+    let k = labeled(&f, 1);
+
+    f.client.challenge(&f.challenger, &k);
+
+    assert_eq!(f.env.auths()[0].0, f.challenger);
+    assert_eq!(f.token.balance(&f.challenger), DEPOSIT * 2);
+    assert_eq!(f.token.balance(&f.client.address), DEPOSIT * 2);
+    assert_eq!(
+        f.client.get_label(&k).unwrap().status,
+        LabelStatus::Challenged
+    );
+    assert_eq!(
+        f.client.get_challenge(&k),
+        Some(ChallengeRecord {
+            challenger: f.challenger.clone(),
+            deposit: DEPOSIT,
+        })
+    );
+}
+
+#[test]
+fn challenge_unknown_label_fails() {
+    let f = funded();
+    let res = f.client.try_challenge(&f.challenger, &key(&f.env, 9));
+    assert_eq!(res, Err(Ok(Error::LabelNotFound)));
+}
+
+#[test]
+fn challenge_twice_fails() {
+    let f = funded();
+    let k = labeled(&f, 1);
+    f.client.challenge(&f.challenger, &k);
+
+    let res = f.client.try_challenge(&f.challenger, &k);
+    assert_eq!(res, Err(Ok(Error::NotChallengeable)));
+    assert_eq!(f.token.balance(&f.challenger), DEPOSIT * 2); // ikinci kez çekilmedi
+}
+
+#[test]
+fn challenge_own_label_fails() {
+    let f = funded();
+    let k = labeled(&f, 1);
+    let res = f.client.try_challenge(&f.tagger, &k);
+    assert_eq!(res, Err(Ok(Error::SelfChallenge)));
+}
+
+#[test]
+fn challenge_after_window_fails() {
+    let f = funded();
+    let k = labeled(&f, 1); // created_at = 0
+    f.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
+
+    let res = f.client.try_challenge(&f.challenger, &k);
+    assert_eq!(res, Err(Ok(Error::ChallengeWindowClosed)));
+}
+
+#[test]
+fn challenge_last_second_of_window_works() {
+    let f = funded();
+    let k = labeled(&f, 1);
+    f.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS - 1);
+    f.client.challenge(&f.challenger, &k);
+    assert_eq!(
+        f.client.get_label(&k).unwrap().status,
+        LabelStatus::Challenged
+    );
+}
+
+#[test]
+fn challenge_without_funds_fails_and_label_stays_active() {
+    let f = funded();
+    let k = labeled(&f, 1);
+    let broke = Address::generate(&f.env);
+
+    assert!(f.client.try_challenge(&broke, &k).is_err());
+    assert_eq!(f.client.get_label(&k).unwrap().status, LabelStatus::Active);
+    assert_eq!(f.client.get_challenge(&k), None);
+}
+
+#[test]
+fn resolve_unfair_removes_label_and_pays_out() {
+    let f = funded();
+    let k = labeled(&f, 1);
+    f.client.challenge(&f.challenger, &k);
+
+    f.client.resolve(&k, &true);
+    assert_eq!(f.env.auths()[0].0, f.admin);
+
+    let label = f.client.get_label(&k).unwrap();
+    assert_eq!(label.status, LabelStatus::Removed);
+    assert_eq!(label.deposit, 0);
+    // İtiraz eden: kendi depozitosu + yanan depozitonun yarısı.
+    assert_eq!(f.client.earnings(&f.challenger), DEPOSIT + DEPOSIT / 2);
+    assert_eq!(f.client.platform_earnings(), DEPOSIT - DEPOSIT / 2);
+    assert_eq!(f.client.get_challenge(&k), None);
+}
+
+#[test]
+fn resolve_unfair_then_everything_can_be_paid_out_to_zero() {
+    let f = funded();
+    let k = labeled(&f, 1);
+    f.client.challenge(&f.challenger, &k);
+    f.client.resolve(&k, &true);
+
+    let before = f.token.balance(&f.challenger);
+    let reward = f.client.claim(&f.challenger);
+    assert_eq!(reward, DEPOSIT + DEPOSIT / 2);
+    assert_eq!(f.token.balance(&f.challenger), before + reward);
+    f.client.withdraw_platform(&Address::generate(&f.env));
+
+    // Para korunumu: sözleşmede hiçbir şey kalmadı.
+    assert_eq!(f.token.balance(&f.client.address), 0);
+}
+
+#[test]
+fn removed_label_is_not_returned_by_query_and_refunds() {
+    let f = funded();
+    let k = labeled(&f, 1);
+    f.client.challenge(&f.challenger, &k);
+    f.client.resolve(&k, &true);
+
+    let n = nonce(&f.env, 7);
+    f.client.query(&f.payer, &n);
+    assert_eq!(f.client.settle_query(&n, &k), None);
+    assert_eq!(f.token.balance(&f.payer), FEE * 5);
+}
+
+#[test]
+fn resolve_fair_keeps_label_and_challenger_deposit_goes_to_platform() {
+    let f = funded();
+    let k = labeled(&f, 1);
+    f.client.challenge(&f.challenger, &k);
+
+    f.client.resolve(&k, &false);
+
+    let label = f.client.get_label(&k).unwrap();
+    assert_eq!(label.status, LabelStatus::Active);
+    assert_eq!(label.deposit, DEPOSIT); // etiketleyenin depozitosu dokunulmadı
+    assert_eq!(f.client.platform_earnings(), DEPOSIT);
+    assert_eq!(f.client.earnings(&f.challenger), 0);
+    assert_eq!(f.client.get_challenge(&k), None);
+}
+
+#[test]
+fn resolve_requires_a_challenged_label() {
+    let f = funded();
+    let k = labeled(&f, 1);
+
+    assert_eq!(
+        f.client.try_resolve(&k, &true),
+        Err(Ok(Error::NotChallenged))
+    );
+    assert_eq!(
+        f.client.try_resolve(&key(&f.env, 9), &true),
+        Err(Ok(Error::LabelNotFound))
+    );
+}
+
+#[test]
+fn resolve_cannot_run_twice() {
+    let f = funded();
+    let k = labeled(&f, 1);
+    f.client.challenge(&f.challenger, &k);
+    f.client.resolve(&k, &true);
+
+    assert_eq!(
+        f.client.try_resolve(&k, &true),
+        Err(Ok(Error::NotChallenged))
+    );
+    assert_eq!(f.client.earnings(&f.challenger), DEPOSIT + DEPOSIT / 2);
+}
+
+#[test]
+fn release_deposit_before_window_fails() {
+    let f = funded();
+    let k = labeled(&f, 1);
+    f.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS - 1);
+
+    let res = f.client.try_release_deposit(&k);
+    assert_eq!(res, Err(Ok(Error::ChallengeWindowOpen)));
+}
+
+#[test]
+fn release_deposit_after_window_pays_tagger_once() {
+    let f = funded();
+    let k = labeled(&f, 1);
+    f.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
+    let before = f.token.balance(&f.tagger);
+
+    let paid = f.client.release_deposit(&k);
+    assert_eq!(f.env.auths()[0].0, f.tagger);
+
+    assert_eq!(paid, DEPOSIT);
+    assert_eq!(f.token.balance(&f.tagger), before + DEPOSIT);
+    assert_eq!(f.client.get_label(&k).unwrap().deposit, 0);
+    assert_eq!(f.token.balance(&f.client.address), 0);
+
+    let res = f.client.try_release_deposit(&k);
+    assert_eq!(res, Err(Ok(Error::DepositNotReleasable)));
+}
+
+#[test]
+fn release_deposit_blocked_while_challenged() {
+    let f = funded();
+    let k = labeled(&f, 1);
+    f.client.challenge(&f.challenger, &k);
+    f.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS + 1);
+
+    let res = f.client.try_release_deposit(&k);
+    assert_eq!(res, Err(Ok(Error::DepositNotReleasable)));
+}
+
+#[test]
+fn release_deposit_works_after_challenge_was_rejected() {
+    let f = funded();
+    let k = labeled(&f, 1);
+    f.client.challenge(&f.challenger, &k);
+    f.client.resolve(&k, &false);
+    f.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
+
+    assert_eq!(f.client.release_deposit(&k), DEPOSIT);
+}
+
+#[test]
+fn release_deposit_unknown_label_fails() {
+    let f = funded();
+    let res = f.client.try_release_deposit(&key(&f.env, 9));
+    assert_eq!(res, Err(Ok(Error::LabelNotFound)));
 }
