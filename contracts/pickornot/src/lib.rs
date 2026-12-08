@@ -3,17 +3,33 @@
 mod error;
 mod types;
 
-use soroban_sdk::{contract, contractimpl, token, Address, Env};
+use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env};
 
 pub use error::Error;
 pub use types::{
-    Category, Config, DataKey, Label, LabelStatus, PhoneKey, BPS_DENOMINATOR, TAGGER_SHARE_BPS,
+    Category, Config, DataKey, Label, LabelStatus, PhoneKey, QueryRecord, QueryStatus,
+    BPS_DENOMINATOR, TAGGER_SHARE_BPS,
 };
 
 /// Testnet'te ~5 sn/ledger: günde yaklaşık 17_280 ledger.
 const DAY_IN_LEDGERS: u32 = 17_280;
 const TTL_THRESHOLD: u32 = 29 * DAY_IN_LEDGERS;
 const TTL_EXTEND_TO: u32 = 30 * DAY_IN_LEDGERS;
+
+/// Ücreti etiketleyen ve platform payı olarak böler; toplam her zaman korunur
+/// (yuvarlama artığı platforma kalır).
+fn split_fee(amount: i128) -> (i128, i128) {
+    let tagger = amount * TAGGER_SHARE_BPS as i128 / BPS_DENOMINATOR as i128;
+    (tagger, amount - tagger)
+}
+
+/// Persistent bir bakiye anahtarına `amount` ekler.
+fn credit(env: &Env, key: &DataKey, amount: i128) {
+    let persistent = env.storage().persistent();
+    let current: i128 = persistent.get(key).unwrap_or(0);
+    persistent.set(key, &(current + amount));
+    persistent.extend_ttl(key, TTL_THRESHOLD, TTL_EXTEND_TO);
+}
 
 /// PickOrNot: sorgu başı mikro ödemeli spam/dolandırıcı numara kaydı.
 ///
@@ -107,6 +123,103 @@ impl PickOrNot {
     /// numaradan anahtar üretemez; ücret duvarı sunucudadır (sonraki adımlar).
     pub fn get_label(env: Env, key: PhoneKey) -> Option<Label> {
         env.storage().persistent().get(&DataKey::Label(key))
+    }
+
+    /// Ücretli sorgu açar: ücreti emanete kilitler. Numara/anahtar BURADA YOK;
+    /// sonucu yalnızca sunucu (admin) `settle_query` ile anahtarla çözer.
+    /// `nonce` tek kullanımlıktır: aynı ödeme iki kez kullanılamaz.
+    pub fn query(env: Env, payer: Address, nonce: BytesN<32>) -> Result<(), Error> {
+        payer.require_auth();
+
+        let config = Self::config(env.clone())?;
+        let qkey = DataKey::Query(nonce);
+        let persistent = env.storage().persistent();
+        if persistent.has(&qkey) {
+            return Err(Error::NonceUsed);
+        }
+
+        token::Client::new(&env, &config.token).transfer(
+            &payer,
+            env.current_contract_address(),
+            &config.query_fee,
+        );
+
+        persistent.set(
+            &qkey,
+            &QueryRecord {
+                payer,
+                amount: config.query_fee,
+                status: QueryStatus::Open,
+            },
+        );
+        persistent.extend_ttl(&qkey, TTL_THRESHOLD, TTL_EXTEND_TO);
+        env.storage()
+            .instance()
+            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+        Ok(())
+    }
+
+    /// Sunucu (v1: admin) emanetteki sorguyu anahtarla çözer.
+    /// - Aktif kayıt varsa: ücret %80 etiketleyene, %20 platforma yazılır, kayıt döner.
+    /// - Kayıt yoksa ya da aktif değilse (itirazda/kaldırılmış): ücret iade edilir.
+    pub fn settle_query(
+        env: Env,
+        nonce: BytesN<32>,
+        key: PhoneKey,
+    ) -> Result<Option<Label>, Error> {
+        let admin = Self::admin(env.clone())?;
+        admin.require_auth();
+
+        let qkey = DataKey::Query(nonce);
+        let persistent = env.storage().persistent();
+        let mut record: QueryRecord = persistent.get(&qkey).ok_or(Error::QueryNotFound)?;
+        if record.status != QueryStatus::Open {
+            return Err(Error::QueryAlreadySettled);
+        }
+
+        let label: Option<Label> = persistent.get(&DataKey::Label(key));
+        match label {
+            Some(l) if l.status == LabelStatus::Active => {
+                let (tagger_share, platform_share) = split_fee(record.amount);
+                record.status = QueryStatus::Charged;
+                persistent.set(&qkey, &record);
+                credit(&env, &DataKey::Earnings(l.tagger.clone()), tagger_share);
+                credit(&env, &DataKey::PlatformEarnings, platform_share);
+                Ok(Some(l))
+            }
+            _ => {
+                // Önce durum yazılır, sonra para hareketi.
+                record.status = QueryStatus::Refunded;
+                persistent.set(&qkey, &record);
+                let config = Self::config(env.clone())?;
+                token::Client::new(&env, &config.token).transfer(
+                    &env.current_contract_address(),
+                    &record.payer,
+                    &record.amount,
+                );
+                Ok(None)
+            }
+        }
+    }
+
+    pub fn get_query(env: Env, nonce: BytesN<32>) -> Option<QueryRecord> {
+        env.storage().persistent().get(&DataKey::Query(nonce))
+    }
+
+    /// Etiketleyenin çekilmemiş kazancı.
+    pub fn earnings(env: Env, who: Address) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&DataKey::Earnings(who))
+            .unwrap_or(0)
+    }
+
+    /// Platformun çekilmemiş payı.
+    pub fn platform_earnings(env: Env) -> i128 {
+        env.storage()
+            .persistent()
+            .get(&DataKey::PlatformEarnings)
+            .unwrap_or(0)
     }
 
     pub fn admin(env: Env) -> Result<Address, Error> {

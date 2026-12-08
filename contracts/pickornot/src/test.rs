@@ -116,7 +116,9 @@ struct Funded<'a> {
     env: Env,
     client: PickOrNotClient<'a>,
     token: token::Client<'a>,
+    admin: Address,
     tagger: Address,
+    payer: Address,
 }
 
 /// Başlatılmış sözleşme + gerçek token + bakiyesi olan bir etiketleyen.
@@ -128,18 +130,24 @@ fn funded<'a>() -> Funded<'a> {
     let sac = env.register_stellar_asset_contract_v2(token_admin);
     let token_addr = sac.address();
     let tagger = Address::generate(&env);
-    token::StellarAssetClient::new(&env, &token_addr).mint(&tagger, &(DEPOSIT * 3));
+    let payer = Address::generate(&env);
+    let sac_client = token::StellarAssetClient::new(&env, &token_addr);
+    sac_client.mint(&tagger, &(DEPOSIT * 3));
+    sac_client.mint(&payer, &(FEE * 5));
 
     let id = env.register(PickOrNot, ());
     let client = PickOrNotClient::new(&env, &id);
-    client.init(&Address::generate(&env), &token_addr, &DEPOSIT, &FEE);
+    let admin = Address::generate(&env);
+    client.init(&admin, &token_addr, &DEPOSIT, &FEE);
 
     let token = token::Client::new(&env, &token_addr);
     Funded {
         env,
         client,
         token,
+        admin,
         tagger,
+        payer,
     }
 }
 
@@ -226,4 +234,182 @@ fn add_label_fails_before_init() {
 
     let res = client.try_add_label(&tagger, &key(&env, 1), &Category::Spam);
     assert_eq!(res, Err(Ok(Error::NotInitialized)));
+}
+
+// ---------------------------------------------------------------------
+// query (emanet) + settle_query (80/20 veya iade)
+// ---------------------------------------------------------------------
+
+fn nonce(env: &Env, byte: u8) -> BytesN<32> {
+    BytesN::from_array(env, &[byte; 32])
+}
+
+#[test]
+fn query_escrows_fee_without_paying_anyone() {
+    let f = funded();
+    let n = nonce(&f.env, 7);
+
+    f.client.query(&f.payer, &n);
+
+    assert_eq!(f.token.balance(&f.payer), FEE * 4);
+    assert_eq!(f.token.balance(&f.client.address), FEE);
+    assert_eq!(
+        f.client.get_query(&n),
+        Some(QueryRecord {
+            payer: f.payer.clone(),
+            amount: FEE,
+            status: QueryStatus::Open,
+        })
+    );
+    assert_eq!(f.client.platform_earnings(), 0);
+}
+
+#[test]
+fn query_rejects_reused_nonce_without_charging() {
+    let f = funded();
+    let n = nonce(&f.env, 7);
+    f.client.query(&f.payer, &n);
+
+    let res = f.client.try_query(&f.payer, &n);
+    assert_eq!(res, Err(Ok(Error::NonceUsed)));
+    assert_eq!(f.token.balance(&f.payer), FEE * 4); // ikinci kez çekilmedi
+}
+
+#[test]
+fn query_fails_before_init() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let id = env.register(PickOrNot, ());
+    let client = PickOrNotClient::new(&env, &id);
+    let payer = Address::generate(&env);
+
+    let res = client.try_query(&payer, &nonce(&env, 1));
+    assert_eq!(res, Err(Ok(Error::NotInitialized)));
+}
+
+#[test]
+fn query_requires_payer_auth() {
+    let f = funded();
+    f.client.query(&f.payer, &nonce(&f.env, 1));
+    assert_eq!(f.env.auths()[0].0, f.payer);
+}
+
+#[test]
+fn settle_with_active_label_splits_80_20_and_returns_label() {
+    let f = funded();
+    let k = key(&f.env, 1);
+    f.client.add_label(&f.tagger, &k, &Category::Scam);
+    let n = nonce(&f.env, 7);
+    f.client.query(&f.payer, &n);
+
+    let result = f.client.settle_query(&n, &k);
+
+    assert_eq!(result.unwrap().tagger, f.tagger);
+    assert_eq!(f.client.earnings(&f.tagger), 800_000);
+    assert_eq!(f.client.platform_earnings(), 200_000);
+    assert_eq!(f.client.get_query(&n).unwrap().status, QueryStatus::Charged);
+    // Para hâlâ sözleşmede (depozito + ücret); henüz kimse çekmedi.
+    assert_eq!(f.token.balance(&f.client.address), DEPOSIT + FEE);
+    assert_eq!(f.token.balance(&f.payer), FEE * 4);
+}
+
+#[test]
+fn settle_without_label_refunds_and_charges_nothing() {
+    let f = funded();
+    let n = nonce(&f.env, 7);
+    f.client.query(&f.payer, &n);
+
+    let result = f.client.settle_query(&n, &key(&f.env, 99));
+
+    assert_eq!(result, None);
+    assert_eq!(f.token.balance(&f.payer), FEE * 5); // tam iade
+    assert_eq!(f.token.balance(&f.client.address), 0);
+    assert_eq!(f.client.platform_earnings(), 0);
+    assert_eq!(
+        f.client.get_query(&n).unwrap().status,
+        QueryStatus::Refunded
+    );
+}
+
+#[test]
+fn settle_does_not_return_non_active_label_and_refunds() {
+    let f = funded();
+    let k = key(&f.env, 1);
+    f.client.add_label(&f.tagger, &k, &Category::Spam);
+
+    // İtiraz fonksiyonu henüz yok: durumu doğrudan depolamada Challenged yap.
+    f.env.as_contract(&f.client.address, || {
+        let mut l: Label = f
+            .env
+            .storage()
+            .persistent()
+            .get(&DataKey::Label(k.clone()))
+            .unwrap();
+        l.status = LabelStatus::Challenged;
+        f.env
+            .storage()
+            .persistent()
+            .set(&DataKey::Label(k.clone()), &l);
+    });
+
+    let n = nonce(&f.env, 7);
+    f.client.query(&f.payer, &n);
+    assert_eq!(f.client.settle_query(&n, &k), None);
+    assert_eq!(f.token.balance(&f.payer), FEE * 5);
+    assert_eq!(f.client.earnings(&f.tagger), 0);
+}
+
+#[test]
+fn settle_twice_fails_and_does_not_double_credit() {
+    let f = funded();
+    let k = key(&f.env, 1);
+    f.client.add_label(&f.tagger, &k, &Category::Scam);
+    let n = nonce(&f.env, 7);
+    f.client.query(&f.payer, &n);
+    f.client.settle_query(&n, &k);
+
+    let res = f.client.try_settle_query(&n, &k);
+    assert_eq!(res, Err(Ok(Error::QueryAlreadySettled)));
+    assert_eq!(f.client.earnings(&f.tagger), 800_000);
+    assert_eq!(f.client.platform_earnings(), 200_000);
+}
+
+#[test]
+fn settled_nonce_cannot_be_reused_for_a_new_query() {
+    let f = funded();
+    let n = nonce(&f.env, 7);
+    f.client.query(&f.payer, &n);
+    f.client.settle_query(&n, &key(&f.env, 99)); // iade
+
+    let res = f.client.try_query(&f.payer, &n);
+    assert_eq!(res, Err(Ok(Error::NonceUsed)));
+}
+
+#[test]
+fn settle_unknown_nonce_fails() {
+    let f = funded();
+    let res = f
+        .client
+        .try_settle_query(&nonce(&f.env, 1), &key(&f.env, 1));
+    assert_eq!(res, Err(Ok(Error::QueryNotFound)));
+}
+
+#[test]
+fn settle_requires_admin_auth() {
+    let f = funded();
+    let n = nonce(&f.env, 7);
+    f.client.query(&f.payer, &n);
+    f.client.settle_query(&n, &key(&f.env, 99));
+    assert_eq!(f.env.auths()[0].0, f.admin);
+}
+
+#[test]
+fn split_fee_always_conserves_total() {
+    for amount in [1_i128, 2, 3, 7, 999, 1_000_000, 1_234_567] {
+        let (tagger, platform) = split_fee(amount);
+        assert_eq!(tagger + platform, amount, "amount={amount}");
+        assert!(platform >= 0 && tagger >= 0);
+    }
+    assert_eq!(split_fee(1_000_000), (800_000, 200_000));
+    assert_eq!(split_fee(3), (2, 1)); // yuvarlama artığı platforma
 }
