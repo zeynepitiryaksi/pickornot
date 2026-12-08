@@ -202,6 +202,50 @@ impl PickOrNot {
         }
     }
 
+    /// Etiketleyen biriken kazancının tamamını çeker; çekilen miktarı döndürür.
+    /// Depozito buradan ÇIKMAZ (itiraz süreci adım 6'da).
+    pub fn claim(env: Env, tagger: Address) -> Result<i128, Error> {
+        tagger.require_auth();
+
+        let config = Self::config(env.clone())?;
+        let key = DataKey::Earnings(tagger.clone());
+        let persistent = env.storage().persistent();
+        let amount: i128 = persistent.get(&key).unwrap_or(0);
+        if amount <= 0 {
+            return Err(Error::NothingToClaim);
+        }
+
+        // Önce bakiye sıfırlanır, sonra para gönderilir.
+        persistent.remove(&key);
+        token::Client::new(&env, &config.token).transfer(
+            &env.current_contract_address(),
+            &tagger,
+            &amount,
+        );
+        Ok(amount)
+    }
+
+    /// Admin, platformun birikmiş %20 payını `to` adresine çeker.
+    pub fn withdraw_platform(env: Env, to: Address) -> Result<i128, Error> {
+        let admin = Self::admin(env.clone())?;
+        admin.require_auth();
+
+        let config = Self::config(env.clone())?;
+        let persistent = env.storage().persistent();
+        let amount: i128 = persistent.get(&DataKey::PlatformEarnings).unwrap_or(0);
+        if amount <= 0 {
+            return Err(Error::NothingToClaim);
+        }
+
+        persistent.remove(&DataKey::PlatformEarnings);
+        token::Client::new(&env, &config.token).transfer(
+            &env.current_contract_address(),
+            &to,
+            &amount,
+        );
+        Ok(amount)
+    }
+
     pub fn get_query(env: Env, nonce: BytesN<32>) -> Option<QueryRecord> {
         env.storage().persistent().get(&DataKey::Query(nonce))
     }

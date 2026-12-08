@@ -413,3 +413,123 @@ fn split_fee_always_conserves_total() {
     assert_eq!(split_fee(1_000_000), (800_000, 200_000));
     assert_eq!(split_fee(3), (2, 1)); // yuvarlama artığı platforma
 }
+
+// ---------------------------------------------------------------------
+// claim + withdraw_platform
+// ---------------------------------------------------------------------
+
+/// Etiket + bir sorgu açıp sonuçlandırır (ücret etiketleyene/platforma yazılır).
+fn charged_query(f: &Funded, k: &PhoneKey, n: u8) {
+    let nn = nonce(&f.env, n);
+    f.client.query(&f.payer, &nn);
+    f.client.settle_query(&nn, k);
+}
+
+#[test]
+fn claim_pays_tagger_and_resets_earnings() {
+    let f = funded();
+    let k = key(&f.env, 1);
+    f.client.add_label(&f.tagger, &k, &Category::Scam);
+    charged_query(&f, &k, 7);
+    let before = f.token.balance(&f.tagger);
+
+    let paid = f.client.claim(&f.tagger);
+
+    assert_eq!(paid, 800_000);
+    assert_eq!(f.token.balance(&f.tagger), before + 800_000);
+    assert_eq!(f.client.earnings(&f.tagger), 0);
+    // Depozito + platform payı hâlâ sözleşmede.
+    assert_eq!(f.token.balance(&f.client.address), DEPOSIT + 200_000);
+}
+
+#[test]
+fn claim_twice_fails_second_time() {
+    let f = funded();
+    let k = key(&f.env, 1);
+    f.client.add_label(&f.tagger, &k, &Category::Scam);
+    charged_query(&f, &k, 7);
+    f.client.claim(&f.tagger);
+
+    let res = f.client.try_claim(&f.tagger);
+    assert_eq!(res, Err(Ok(Error::NothingToClaim)));
+}
+
+#[test]
+fn claim_with_no_earnings_fails_and_moves_nothing() {
+    let f = funded();
+    let before = f.token.balance(&f.tagger);
+
+    let res = f.client.try_claim(&f.tagger);
+    assert_eq!(res, Err(Ok(Error::NothingToClaim)));
+    assert_eq!(f.token.balance(&f.tagger), before);
+}
+
+#[test]
+fn claim_accumulates_across_queries() {
+    let f = funded();
+    let k = key(&f.env, 1);
+    f.client.add_label(&f.tagger, &k, &Category::Spam);
+    charged_query(&f, &k, 1);
+    charged_query(&f, &k, 2);
+    assert_eq!(f.client.earnings(&f.tagger), 1_600_000);
+
+    assert_eq!(f.client.claim(&f.tagger), 1_600_000);
+}
+
+#[test]
+fn claim_cannot_take_someone_elses_earnings() {
+    let f = funded();
+    let k = key(&f.env, 1);
+    f.client.add_label(&f.tagger, &k, &Category::Spam);
+    charged_query(&f, &k, 7);
+
+    let thief = Address::generate(&f.env);
+    let res = f.client.try_claim(&thief);
+    assert_eq!(res, Err(Ok(Error::NothingToClaim)));
+    assert_eq!(f.client.earnings(&f.tagger), 800_000);
+}
+
+#[test]
+fn claim_requires_tagger_auth() {
+    let f = funded();
+    let k = key(&f.env, 1);
+    f.client.add_label(&f.tagger, &k, &Category::Spam);
+    charged_query(&f, &k, 7);
+
+    f.client.claim(&f.tagger);
+    assert_eq!(f.env.auths()[0].0, f.tagger);
+}
+
+#[test]
+fn withdraw_platform_pays_destination_and_resets() {
+    let f = funded();
+    let k = key(&f.env, 1);
+    f.client.add_label(&f.tagger, &k, &Category::Scam);
+    charged_query(&f, &k, 7);
+    let dest = Address::generate(&f.env);
+
+    let paid = f.client.withdraw_platform(&dest);
+    // Yetki, çağrının hemen ardından okunmalı (sonraki çağrı listeyi sıfırlar).
+    assert_eq!(f.env.auths()[0].0, f.admin);
+
+    assert_eq!(paid, 200_000);
+    assert_eq!(f.token.balance(&dest), 200_000);
+    assert_eq!(f.client.platform_earnings(), 0);
+
+    let res = f.client.try_withdraw_platform(&dest);
+    assert_eq!(res, Err(Ok(Error::NothingToClaim)));
+}
+
+#[test]
+fn contract_keeps_exactly_the_deposit_after_all_payouts() {
+    let f = funded();
+    let k = key(&f.env, 1);
+    f.client.add_label(&f.tagger, &k, &Category::Scam);
+    charged_query(&f, &k, 7);
+
+    f.client.claim(&f.tagger);
+    f.client.withdraw_platform(&Address::generate(&f.env));
+
+    // Ücretin tamamı dağıtıldı; kalan para yalnızca kilitli depozito.
+    assert_eq!(f.token.balance(&f.client.address), DEPOSIT);
+}
