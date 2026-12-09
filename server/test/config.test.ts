@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { Keypair, StrKey } from "@stellar/stellar-sdk";
-import { ConfigError, loadChainConfig, loadConfig } from "../src/config.js";
+import { ConfigError, loadChainConfig, loadConfig, loadHttpConfig } from "../src/config.js";
 
 const GOOD_SECRET = "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f";
 const base = { STELLAR_NETWORK: "testnet", HMAC_SECRET: GOOD_SECRET };
@@ -82,6 +82,31 @@ describe("loadChainConfig", () => {
       expect.unreachable();
     } catch (e) {
       expect(String((e as Error).message)).not.toContain("SBOZUKANAHTAR");
+    }
+  });
+});
+
+describe("loadHttpConfig", () => {
+  it("varsayılanlar yerel geliştirme içindir", () => {
+    expect(loadHttpConfig({})).toEqual({ port: 8787, webOrigin: "http://localhost:5173" });
+  });
+
+  it("geçerli değerleri kabul eder", () => {
+    expect(loadHttpConfig({ PORT: "3000", WEB_ORIGIN: "https://pickornot.example" })).toEqual({
+      port: 3000,
+      webOrigin: "https://pickornot.example",
+    });
+  });
+
+  it("geçersiz portu reddeder", () => {
+    for (const bad of ["0", "70000", "abc", "-1", "80.5"]) {
+      expect(() => loadHttpConfig({ PORT: bad })).toThrow(ConfigError);
+    }
+  });
+
+  it("köken dışı WEB_ORIGIN değerlerini reddeder (yol, sonda /, joker)", () => {
+    for (const bad of ["*", "localhost:5173", "http://localhost:5173/", "http://localhost:5173/app", "ftp://x.example"]) {
+      expect(() => loadHttpConfig({ WEB_ORIGIN: bad })).toThrow(ConfigError);
     }
   });
 });
