@@ -1,0 +1,189 @@
+import {
+  BASE_FEE,
+  Contract,
+  Keypair,
+  TransactionBuilder,
+  nativeToScVal,
+  rpc,
+  scValToNative,
+  type xdr,
+} from "@stellar/stellar-sdk";
+
+export class ChainError extends Error {
+  constructor(
+    message: string,
+    readonly txHash?: string,
+  ) {
+    super(message);
+    this.name = "ChainError";
+  }
+}
+
+export type QueryStatus = "Open" | "Charged" | "Refunded";
+export type LabelStatus = "Active" | "Challenged" | "Removed";
+export type Category = "Spam" | "Scam";
+
+export interface QueryRecord {
+  payer: string;
+  amount: bigint;
+  status: QueryStatus;
+}
+
+export interface Label {
+  tagger: string;
+  category: Category;
+  deposit: bigint;
+  createdAt: bigint;
+  status: LabelStatus;
+}
+
+export interface SettleResult {
+  txHash: string;
+  label: Label | null;
+}
+
+/** Sunucunun zincirden ihtiyaç duyduğu iki iş. Testlerde sahtesi yazılır. */
+export interface Chain {
+  /** Emanet kaydını okur; yoksa null. */
+  getQuery(nonceHex: string): Promise<QueryRecord | null>;
+  /** Emaneti anahtarla çözer (admin imzası). Kayıt varsa döner, yoksa ücret iade edilir. */
+  settleQuery(nonceHex: string, keyHex: string): Promise<SettleResult>;
+}
+
+export type RpcLike = Pick<
+  rpc.Server,
+  "getAccount" | "simulateTransaction" | "prepareTransaction" | "sendTransaction" | "pollTransaction"
+>;
+
+export interface ChainOptions {
+  rpc: RpcLike;
+  contractId: string;
+  networkPassphrase: string;
+  admin: Keypair;
+  pollAttempts?: number;
+}
+
+const QUERY_STATUSES: readonly QueryStatus[] = ["Open", "Charged", "Refunded"];
+const LABEL_STATUSES: readonly LabelStatus[] = ["Active", "Challenged", "Removed"];
+const CATEGORIES: readonly Category[] = ["Spam", "Scam"];
+
+function asRecord(v: unknown): Record<string, unknown> {
+  if (typeof v !== "object" || v === null || Array.isArray(v)) {
+    throw new ChainError("Zincirden beklenmeyen veri biçimi geldi.");
+  }
+  return v as Record<string, unknown>;
+}
+
+function asString(v: unknown): string {
+  if (typeof v !== "string") throw new ChainError("Zincirden beklenmeyen veri biçimi geldi.");
+  return v;
+}
+
+function asBigInt(v: unknown): bigint {
+  if (typeof v !== "bigint") throw new ChainError("Zincirden beklenmeyen veri biçimi geldi.");
+  return v;
+}
+
+/** Soroban birim değerli enum'ları ["Ad"] biçiminde gelir. */
+function asVariant<T extends string>(v: unknown, allowed: readonly T[]): T {
+  const name = Array.isArray(v) ? v[0] : undefined;
+  const found = allowed.find((a) => a === name);
+  if (found === undefined) throw new ChainError("Zincirden beklenmeyen veri biçimi geldi.");
+  return found;
+}
+
+function toQueryRecord(v: unknown): QueryRecord {
+  const o = asRecord(v);
+  return {
+    payer: asString(o.payer),
+    amount: asBigInt(o.amount),
+    status: asVariant(o.status, QUERY_STATUSES),
+  };
+}
+
+function toLabel(v: unknown): Label {
+  const o = asRecord(v);
+  return {
+    tagger: asString(o.tagger),
+    category: asVariant(o.category, CATEGORIES),
+    deposit: asBigInt(o.deposit),
+    createdAt: asBigInt(o.created_at),
+    status: asVariant(o.status, LABEL_STATUSES),
+  };
+}
+
+/** Soroban'da Option: None = Void (JS'te null), Some(x) = x. */
+function parseOption<T>(sc: xdr.ScVal | undefined, parse: (native: unknown) => T): T | null {
+  if (sc === undefined) throw new ChainError("Zincirden dönüş değeri gelmedi.");
+  const native = scValToNative(sc);
+  return native === null || native === undefined ? null : parse(native);
+}
+
+export function parseQueryRecord(sc: xdr.ScVal): QueryRecord | null {
+  return parseOption(sc, toQueryRecord);
+}
+
+export function parseLabel(sc: xdr.ScVal): Label | null {
+  return parseOption(sc, toLabel);
+}
+
+const HEX32 = /^[0-9a-fA-F]{64}$/;
+
+function bytes32(hex: string): xdr.ScVal {
+  if (!HEX32.test(hex)) throw new ChainError("32 baytlık hex (64 karakter) bekleniyordu.");
+  return nativeToScVal(Buffer.from(hex, "hex"), { type: "bytes" });
+}
+
+export function createChain(opts: ChainOptions): Chain {
+  const contract = new Contract(opts.contractId);
+
+  async function buildTx(fn: string, args: xdr.ScVal[]) {
+    const source = await opts.rpc.getAccount(opts.admin.publicKey());
+    return new TransactionBuilder(source, {
+      fee: BASE_FEE,
+      networkPassphrase: opts.networkPassphrase,
+    })
+      .addOperation(contract.call(fn, ...args))
+      .setTimeout(60)
+      .build();
+  }
+
+  return {
+    async getQuery(nonceHex) {
+      const tx = await buildTx("get_query", [bytes32(nonceHex)]);
+      const sim = await opts.rpc.simulateTransaction(tx);
+      if (rpc.Api.isSimulationError(sim)) {
+        throw new ChainError(`Zincir sorgusu başarısız: ${sim.error}`);
+      }
+      if (!rpc.Api.isSimulationSuccess(sim)) {
+        throw new ChainError("Zincir sorgusu beklenmeyen bir yanıt verdi.");
+      }
+      return parseOption(sim.result?.retval, toQueryRecord);
+    },
+
+    async settleQuery(nonceHex, keyHex) {
+      const tx = await buildTx("settle_query", [bytes32(nonceHex), bytes32(keyHex)]);
+
+      let prepared;
+      try {
+        prepared = await opts.rpc.prepareTransaction(tx);
+      } catch (e) {
+        throw new ChainError(`İşlem hazırlanamadı: ${e instanceof Error ? e.message : String(e)}`);
+      }
+      prepared.sign(opts.admin);
+
+      const sent = await opts.rpc.sendTransaction(prepared);
+      if (sent.status !== "PENDING") {
+        throw new ChainError(`İşlem ağa kabul edilmedi (${sent.status}).`, sent.hash);
+      }
+
+      const done = await opts.rpc.pollTransaction(sent.hash, {
+        attempts: opts.pollAttempts ?? 20,
+      });
+      if (done.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
+        throw new ChainError(`İşlem sonuçlanmadı (${done.status}).`, sent.hash);
+      }
+      return { txHash: sent.hash, label: parseOption(done.returnValue, toLabel) };
+    },
+  };
+}

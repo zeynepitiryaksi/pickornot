@@ -1,3 +1,5 @@
+import { Keypair, Networks, StrKey } from "@stellar/stellar-sdk";
+
 export class ConfigError extends Error {
   constructor(message: string) {
     super(message);
@@ -40,4 +42,49 @@ export function loadConfig(env: Record<string, string | undefined> = process.env
   }
 
   return { hmacSecret };
+}
+
+export interface ChainConfig {
+  rpcUrl: string;
+  networkPassphrase: string;
+  contractId: string;
+  /** Hakem/sunucu hesabı. Gizli anahtar yalnızca bellekte tutulur, asla loglanmaz. */
+  adminKeypair: Keypair;
+}
+
+const DEFAULT_RPC_URL = "https://soroban-testnet.stellar.org";
+
+/**
+ * Zincir bağlantı ayarları. Yalnızca Testnet: ağ parolası Testnet'inkinden
+ * farklıysa reddedilir. Hata mesajları gizli değerleri içermez.
+ */
+export function loadChainConfig(
+  env: Record<string, string | undefined> = process.env,
+): ChainConfig {
+  const passphrase = env.NETWORK_PASSPHRASE?.trim() || Networks.TESTNET;
+  if (passphrase !== Networks.TESTNET) {
+    throw new ConfigError("NETWORK_PASSPHRASE Testnet'inki olmalı. Bu proje yalnızca Testnet'te çalışır.");
+  }
+
+  const rpcUrl = env.SOROBAN_RPC_URL?.trim() || DEFAULT_RPC_URL;
+  if (!rpcUrl.startsWith("https://")) {
+    throw new ConfigError("SOROBAN_RPC_URL https:// ile başlamalı.");
+  }
+
+  const contractId = env.CONTRACT_ID?.trim();
+  if (!contractId || !StrKey.isValidContract(contractId)) {
+    throw new ConfigError("CONTRACT_ID tanımlı değil ya da geçerli bir sözleşme adresi (C...) değil.");
+  }
+
+  const secret = env.ADMIN_SECRET_KEY?.trim();
+  if (!secret || !StrKey.isValidEd25519SecretSeed(secret)) {
+    throw new ConfigError("ADMIN_SECRET_KEY tanımlı değil ya da geçerli bir gizli anahtar (S...) değil.");
+  }
+
+  return {
+    rpcUrl,
+    networkPassphrase: passphrase,
+    contractId,
+    adminKeypair: Keypair.fromSecret(secret),
+  };
 }

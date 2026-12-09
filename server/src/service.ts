@@ -1,0 +1,72 @@
+import type { Category, Chain } from "./chain.js";
+import { phoneKey } from "./phoneKey.js";
+
+export class InvalidNonceError extends Error {
+  constructor() {
+    super("nonce 64 karakterlik hex olmalı.");
+    this.name = "InvalidNonceError";
+  }
+}
+
+/** Bu nonce için zincirde emanet yok: ödeme yapılmamış. */
+export class PaymentNotFoundError extends Error {
+  constructor() {
+    super("Bu nonce için ödeme bulunamadı.");
+    this.name = "PaymentNotFoundError";
+  }
+}
+
+/** Emanet zaten sonuçlanmış ya da bu nonce şu an işleniyor: aynı ödeme iki kez kullanılamaz. */
+export class PaymentAlreadyUsedError extends Error {
+  constructor() {
+    super("Bu ödeme daha önce kullanılmış.");
+    this.name = "PaymentAlreadyUsedError";
+  }
+}
+
+/**
+ * Arayüze dönen sonuç. Etiketleyenin cüzdan adresi bilerek DÖNMEZ:
+ * sorgulayan kişi kimin etiketlediğini öğrenmemeli.
+ */
+export type LookupResult =
+  | { status: "found"; category: Category; labeledAt: number }
+  | { status: "not_found"; refunded: true };
+
+export interface LookupDeps {
+  chain: Chain;
+  hmacSecret: Buffer;
+}
+
+/** Aynı nonce'u aynı anda iki istek işlemesin diye (süreç içi kilit). */
+const inFlight = new Set<string>();
+
+/**
+ * Ücretli sorgu: önce ödemeyi (emaneti) zincirden doğrular, sonra anahtarla çözer.
+ * Ödeme doğrulanmadan HİÇBİR sonuç dönmez.
+ */
+export async function lookupNumber(
+  deps: LookupDeps,
+  phoneInput: string,
+  nonceInput: string,
+): Promise<LookupResult> {
+  // 1) Girdi doğrulama: geçersizse zincire hiç gidilmez.
+  const key = phoneKey(deps.hmacSecret, phoneInput);
+  if (!/^[0-9a-fA-F]{64}$/.test(nonceInput)) throw new InvalidNonceError();
+  const nonce = nonceInput.toLowerCase();
+
+  if (inFlight.has(nonce)) throw new PaymentAlreadyUsedError();
+  inFlight.add(nonce);
+  try {
+    // 2) Ödeme doğrulama.
+    const record = await deps.chain.getQuery(nonce);
+    if (record === null) throw new PaymentNotFoundError();
+    if (record.status !== "Open") throw new PaymentAlreadyUsedError();
+
+    // 3) Çözme: kayıt varsa %80/%20 dağıtılır, yoksa ücret iade edilir (zincirde).
+    const { label } = await deps.chain.settleQuery(nonce, key);
+    if (label === null) return { status: "not_found", refunded: true };
+    return { status: "found", category: label.category, labeledAt: Number(label.createdAt) };
+  } finally {
+    inFlight.delete(nonce);
+  }
+}
