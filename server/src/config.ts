@@ -88,3 +88,30 @@ export function loadChainConfig(
     adminKeypair: Keypair.fromSecret(secret),
   };
 }
+
+export interface HttpConfig {
+  port: number;
+  /** CORS için izin verilen web arayüzü adresi. */
+  webOrigin: string;
+}
+
+/** HTTP sunucu ayarları. Varsayılanlar yerel geliştirme içindir (Vite: 5173). */
+export function loadHttpConfig(env: Record<string, string | undefined> = process.env): HttpConfig {
+  const portText = env.PORT?.trim() || "8787";
+  const port = Number(portText);
+  if (!/^[0-9]+$/.test(portText) || port < 1 || port > 65535) {
+    throw new ConfigError("PORT 1-65535 arasında bir sayı olmalı.");
+  }
+
+  const webOrigin = env.WEB_ORIGIN?.trim() || "http://localhost:5173";
+  let url: URL;
+  try {
+    url = new URL(webOrigin);
+  } catch {
+    throw new ConfigError("WEB_ORIGIN geçerli bir adres olmalı (örn. http://localhost:5173).");
+  }
+  if (!["http:", "https:"].includes(url.protocol) || url.origin !== webOrigin) {
+    throw new ConfigError("WEB_ORIGIN yalnızca köken olmalı: http(s)://alan-adı[:port], sonunda / ya da yol olmadan.");
+  }
+  return { port, webOrigin };
+}
