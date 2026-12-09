@@ -9,12 +9,17 @@
   "scripts": {
     "test": "vitest run",
     "typecheck": "tsc --noEmit",
-    "build": "tsc -p tsconfig.build.json"
+    "build": "tsc -p tsconfig.build.json",
+    "key": "tsx --env-file=.env src/scripts/key.ts",
+    "lookup": "tsx --env-file=.env src/scripts/lookup.ts"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",
     "tsx": "^4.23.15",
     "typescript": "^7.0.2",
     "vitest": "^5.1.2"
+  },
+  "dependencies": {
+    "@stellar/stellar-sdk": "^17.5.0"
   }
 }
