@@ -35,4 +35,8 @@ pub enum Error {
     DepositNotReleasable = 14,
     /// İtiraz süresi henüz dolmadı; depozito kilitli.
     ChallengeWindowOpen = 15,
+    /// Böyle bir etiket başvurusu yok.
+    TagNotFound = 16,
+    /// Etiket başvurusu zaten sonuçlandırılmış (kayıt yazıldı ya da depozito iade edildi).
+    TagAlreadySettled = 17,
 }

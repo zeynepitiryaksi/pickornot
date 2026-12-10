@@ -80,6 +80,30 @@ pub struct QueryRecord {
     pub status: QueryStatus,
 }
 
+/// Etiket başvurusunun durumu.
+#[contracttype]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TagStatus {
+    /// Depozito emanette; sunucu anahtarla kaydı yazmayı bekliyor.
+    Open,
+    /// Kayıt yazıldı; depozito etiketin depozitosu oldu.
+    Applied,
+    /// Numara zaten etiketliydi; depozito iade edildi.
+    Refunded,
+}
+
+/// Bir etiket başvurusu. Numara/anahtar BURADA YOK: yalnızca sunucu bilir.
+/// Nonce tekrar kullanılamaz.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct TagRecord {
+    pub tagger: Address,
+    pub category: Category,
+    /// Emanete alınan depozito (o anki config.deposit).
+    pub deposit: i128,
+    pub status: TagStatus,
+}
+
 /// Açık bir itirazın kaydı. İtiraz eden, etiketleyenle aynı miktarda depozito yatırır.
 #[contracttype]
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -106,4 +130,6 @@ pub enum DataKey {
     PlatformEarnings,
     /// Açık itiraz, numara anahtarıyla (persistent).
     Challenge(PhoneKey),
+    /// Etiket başvurusu, etiketleyenin seçtiği 32 baytlık nonce ile (persistent).
+    Tag(BytesN<32>),
 }

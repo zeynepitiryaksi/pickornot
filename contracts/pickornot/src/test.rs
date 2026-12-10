@@ -781,3 +781,196 @@ fn release_deposit_unknown_label_fails() {
     let res = f.client.try_release_deposit(&key(&f.env, 9));
     assert_eq!(res, Err(Ok(Error::LabelNotFound)));
 }
+
+// ---------------------------------------------------------------------
+// submit_label (emanet) + settle_label (kayıt ya da iade)
+// ---------------------------------------------------------------------
+
+#[test]
+fn submit_label_escrows_deposit_and_writes_no_label() {
+    let f = funded();
+    let n = nonce(&f.env, 21);
+
+    f.client.submit_label(&f.tagger, &n, &Category::Scam);
+
+    assert_eq!(f.token.balance(&f.tagger), DEPOSIT * 2);
+    assert_eq!(f.token.balance(&f.client.address), DEPOSIT);
+    assert_eq!(
+        f.client.get_tag(&n),
+        Some(TagRecord {
+            tagger: f.tagger.clone(),
+            category: Category::Scam,
+            deposit: DEPOSIT,
+            status: TagStatus::Open,
+        })
+    );
+}
+
+#[test]
+fn submit_label_rejects_reused_nonce_without_charging() {
+    let f = funded();
+    let n = nonce(&f.env, 21);
+    f.client.submit_label(&f.tagger, &n, &Category::Spam);
+
+    let res = f.client.try_submit_label(&f.tagger, &n, &Category::Scam);
+    assert_eq!(res, Err(Ok(Error::NonceUsed)));
+    assert_eq!(f.token.balance(&f.tagger), DEPOSIT * 2); // ikinci kez çekilmedi
+}
+
+#[test]
+fn submit_label_requires_tagger_auth() {
+    let f = funded();
+    f.client
+        .submit_label(&f.tagger, &nonce(&f.env, 22), &Category::Spam);
+    assert_eq!(f.env.auths()[0].0, f.tagger);
+}
+
+#[test]
+fn submit_label_fails_before_init() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let id = env.register(PickOrNot, ());
+    let client = PickOrNotClient::new(&env, &id);
+    let tagger = Address::generate(&env);
+
+    let res = client.try_submit_label(&tagger, &nonce(&env, 1), &Category::Spam);
+    assert_eq!(res, Err(Ok(Error::NotInitialized)));
+}
+
+#[test]
+fn submit_label_fails_without_funds_and_writes_nothing() {
+    let f = funded();
+    let broke = Address::generate(&f.env);
+    let n = nonce(&f.env, 23);
+
+    let res = f.client.try_submit_label(&broke, &n, &Category::Spam);
+    assert!(res.is_err());
+    assert_eq!(f.client.get_tag(&n), None);
+    assert_eq!(f.token.balance(&f.client.address), 0);
+}
+
+#[test]
+fn settle_label_writes_active_label_for_the_submitter() {
+    let f = funded();
+    f.env.ledger().set_timestamp(1_700_000_000);
+    let n = nonce(&f.env, 31);
+    let k = key(&f.env, 5);
+    f.client.submit_label(&f.tagger, &n, &Category::Scam);
+
+    let applied = f.client.settle_label(&n, &k);
+    assert!(applied);
+    // settle_label'ın admin yetkisi istediğini hemen doğrula.
+    assert_eq!(f.env.auths()[0].0, f.admin);
+
+    assert_eq!(
+        f.client.get_label(&k),
+        Some(Label {
+            tagger: f.tagger.clone(),
+            category: Category::Scam,
+            deposit: DEPOSIT,
+            created_at: 1_700_000_000,
+            status: LabelStatus::Active,
+        })
+    );
+    assert_eq!(f.client.get_tag(&n).unwrap().status, TagStatus::Applied);
+    // Depozito etiketin depozitosu olarak kilitli kalır.
+    assert_eq!(f.token.balance(&f.client.address), DEPOSIT);
+    assert_eq!(f.token.balance(&f.tagger), DEPOSIT * 2);
+}
+
+#[test]
+fn settle_label_refunds_when_number_already_labeled() {
+    let f = funded();
+    let k = key(&f.env, 5);
+    f.client.add_label(&f.tagger, &k, &Category::Spam);
+
+    let other = Address::generate(&f.env);
+    token::StellarAssetClient::new(&f.env, &f.token.address).mint(&other, &DEPOSIT);
+    let n = nonce(&f.env, 32);
+    f.client.submit_label(&other, &n, &Category::Scam);
+    assert_eq!(f.token.balance(&other), 0);
+
+    let applied = f.client.settle_label(&n, &k);
+    assert!(!applied);
+
+    assert_eq!(f.token.balance(&other), DEPOSIT); // iade
+    assert_eq!(f.token.balance(&f.client.address), DEPOSIT); // yalnızca ilk etiketin depozitosu
+    assert_eq!(f.client.get_label(&k).unwrap().tagger, f.tagger); // kayıt değişmedi
+    assert_eq!(f.client.get_tag(&n).unwrap().status, TagStatus::Refunded);
+}
+
+#[test]
+fn settle_label_first_wins_when_two_submit_for_same_number() {
+    let f = funded();
+    let other = Address::generate(&f.env);
+    token::StellarAssetClient::new(&f.env, &f.token.address).mint(&other, &DEPOSIT);
+    let k = key(&f.env, 6);
+    let (n1, n2) = (nonce(&f.env, 33), nonce(&f.env, 34));
+
+    f.client.submit_label(&f.tagger, &n1, &Category::Spam);
+    f.client.submit_label(&other, &n2, &Category::Scam);
+
+    assert!(f.client.settle_label(&n1, &k));
+    assert!(!f.client.settle_label(&n2, &k));
+
+    assert_eq!(f.client.get_label(&k).unwrap().tagger, f.tagger);
+    assert_eq!(f.token.balance(&other), DEPOSIT);
+}
+
+#[test]
+fn settle_label_unknown_or_settled_nonce_fails() {
+    let f = funded();
+    let k = key(&f.env, 7);
+
+    let res = f.client.try_settle_label(&nonce(&f.env, 99), &k);
+    assert_eq!(res, Err(Ok(Error::TagNotFound)));
+
+    let n = nonce(&f.env, 35);
+    f.client.submit_label(&f.tagger, &n, &Category::Spam);
+    f.client.settle_label(&n, &k);
+    let res = f.client.try_settle_label(&n, &key(&f.env, 8));
+    assert_eq!(res, Err(Ok(Error::TagAlreadySettled)));
+    assert_eq!(f.client.get_label(&key(&f.env, 8)), None); // ikinci anahtara yazılmadı
+}
+
+#[test]
+fn settle_label_requires_admin() {
+    // mock_all_auths YOK: admin imzası olmadan sonuçlandırma reddedilmeli.
+    let env = Env::default();
+    env.mock_all_auths();
+    let token_admin = Address::generate(&env);
+    let token_addr = env
+        .register_stellar_asset_contract_v2(token_admin)
+        .address();
+    let tagger = Address::generate(&env);
+    token::StellarAssetClient::new(&env, &token_addr).mint(&tagger, &DEPOSIT);
+    let id = env.register(PickOrNot, ());
+    let client = PickOrNotClient::new(&env, &id);
+    let admin = Address::generate(&env);
+    client.init(&admin, &token_addr, &DEPOSIT, &FEE);
+    let n = nonce(&env, 40);
+    client.submit_label(&tagger, &n, &Category::Spam);
+
+    // Yetkilendirmeleri sıfırla: bundan sonra hiçbir çağrı otomatik onaylanmaz.
+    env.set_auths(&[]);
+    let res = client.try_settle_label(&n, &key(&env, 1));
+    assert!(res.is_err());
+    assert_eq!(client.get_label(&key(&env, 1)), None);
+}
+
+#[test]
+fn label_from_submit_settle_earns_80_20_like_any_other() {
+    let f = funded();
+    let k = key(&f.env, 9);
+    let tn = nonce(&f.env, 41);
+    f.client.submit_label(&f.tagger, &tn, &Category::Scam);
+    f.client.settle_label(&tn, &k);
+
+    let qn = nonce(&f.env, 42);
+    f.client.query(&f.payer, &qn);
+    let found = f.client.settle_query(&qn, &k);
+    assert_eq!(found.unwrap().tagger, f.tagger);
+
+    assert_eq!(f.client.earnings(&f.tagger), 800_000);
+    assert_eq!(f.client.platform_earnings(), 200_000);
+}

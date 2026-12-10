@@ -8,7 +8,7 @@ use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env};
 pub use error::Error;
 pub use types::{
     Category, ChallengeRecord, Config, DataKey, Label, LabelStatus, PhoneKey, QueryRecord,
-    QueryStatus, BPS_DENOMINATOR, CHALLENGE_WINDOW_SECS, TAGGER_SHARE_BPS,
+    QueryStatus, TagRecord, TagStatus, BPS_DENOMINATOR, CHALLENGE_WINDOW_SECS, TAGGER_SHARE_BPS,
 };
 
 /// Testnet'te ~5 sn/ledger: günde yaklaşık 17_280 ledger.
@@ -117,6 +117,98 @@ impl PickOrNot {
             .instance()
             .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
         Ok(())
+    }
+
+    /// Etiket başvurusu: depozitoyu emanete kilitler. Numara/anahtar BURADA YOK;
+    /// kaydı yalnızca sunucu (admin) `settle_label` ile anahtarı bilerek yazar.
+    /// Böylece gizli anahtar etiketleyenin eline hiç geçmez (ücret duvarı delinmez).
+    /// `nonce` tek kullanımlıktır.
+    pub fn submit_label(
+        env: Env,
+        tagger: Address,
+        nonce: BytesN<32>,
+        category: Category,
+    ) -> Result<(), Error> {
+        tagger.require_auth();
+
+        let config = Self::config(env.clone())?;
+        let tkey = DataKey::Tag(nonce);
+        let persistent = env.storage().persistent();
+        if persistent.has(&tkey) {
+            return Err(Error::NonceUsed);
+        }
+
+        token::Client::new(&env, &config.token).transfer(
+            &tagger,
+            env.current_contract_address(),
+            &config.deposit,
+        );
+
+        persistent.set(
+            &tkey,
+            &TagRecord {
+                tagger,
+                category,
+                deposit: config.deposit,
+                status: TagStatus::Open,
+            },
+        );
+        persistent.extend_ttl(&tkey, TTL_THRESHOLD, TTL_EXTEND_TO);
+        env.storage()
+            .instance()
+            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+        Ok(())
+    }
+
+    /// Sunucu (v1: admin) emanetteki başvuruyu anahtarla sonuçlandırır.
+    /// - Numara için kayıt yoksa: etiket yazılır (etiketleyen = başvuran), depozito kilitli kalır; `true`.
+    /// - Numara zaten etiketliyse (herhangi bir durumda): depozito iade edilir; `false`.
+    pub fn settle_label(env: Env, nonce: BytesN<32>, key: PhoneKey) -> Result<bool, Error> {
+        let admin = Self::admin(env.clone())?;
+        admin.require_auth();
+
+        let tkey = DataKey::Tag(nonce);
+        let persistent = env.storage().persistent();
+        let mut record: TagRecord = persistent.get(&tkey).ok_or(Error::TagNotFound)?;
+        if record.status != TagStatus::Open {
+            return Err(Error::TagAlreadySettled);
+        }
+
+        let label_key = DataKey::Label(key);
+        if persistent.has(&label_key) {
+            // Önce durum yazılır, sonra para hareketi.
+            record.status = TagStatus::Refunded;
+            persistent.set(&tkey, &record);
+            let config = Self::config(env.clone())?;
+            token::Client::new(&env, &config.token).transfer(
+                &env.current_contract_address(),
+                &record.tagger,
+                &record.deposit,
+            );
+            return Ok(false);
+        }
+
+        record.status = TagStatus::Applied;
+        persistent.set(&tkey, &record);
+        persistent.set(
+            &label_key,
+            &Label {
+                tagger: record.tagger,
+                category: record.category,
+                deposit: record.deposit,
+                created_at: env.ledger().timestamp(),
+                status: LabelStatus::Active,
+            },
+        );
+        persistent.extend_ttl(&label_key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        env.storage()
+            .instance()
+            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+        Ok(true)
+    }
+
+    pub fn get_tag(env: Env, nonce: BytesN<32>) -> Option<TagRecord> {
+        env.storage().persistent().get(&DataKey::Tag(nonce))
     }
 
     /// Kaydı döndürür. Anahtar HMAC olduğu için, gizli anahtarı bilmeyen biri
