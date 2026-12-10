@@ -1,0 +1,101 @@
+import { describe, expect, it, vi } from "vitest";
+import { ApiError } from "../src/lib/api";
+import { describeError, formatReportDate, runSession, shortAddress, type Session } from "../src/lib/flow";
+import { PaymentError } from "../src/lib/pay";
+import { WalletError } from "../src/lib/wallet";
+
+const found = { status: "found", category: "Scam", labeledAt: 1 } as const;
+const mk = (): Session => ({ phone: "+905550001111", nonce: "n".repeat(64), paid: false });
+
+describe("runSession", () => {
+  it("pays once, then looks up", async () => {
+    const order: string[] = [];
+    const deps = {
+      pay: vi.fn(async () => void order.push("pay")),
+      lookup: vi.fn(async () => (order.push("lookup"), found)),
+      sleep: vi.fn(async () => undefined),
+    };
+    const s = mk();
+    const onPaid = vi.fn();
+    await expect(runSession(deps, s, { onPaid })).resolves.toEqual(found);
+    expect(order).toEqual(["pay", "lookup"]);
+    expect(s.paid).toBe(true);
+    expect(onPaid).toHaveBeenCalledOnce();
+  });
+
+  it("does not pay again on retry of a paid session", async () => {
+    const deps = { pay: vi.fn(), lookup: vi.fn(async () => found), sleep: vi.fn() };
+    const s = { ...mk(), paid: true };
+    await runSession(deps, s);
+    expect(deps.pay).not.toHaveBeenCalled();
+  });
+
+  it("keeps paid=false when payment fails, so retry pays", async () => {
+    const deps = {
+      pay: vi.fn().mockRejectedValueOnce(new WalletError("rejected", "no")).mockResolvedValueOnce(undefined),
+      lookup: vi.fn(async () => found),
+      sleep: vi.fn(),
+    };
+    const s = mk();
+    await expect(runSession(deps, s)).rejects.toBeInstanceOf(WalletError);
+    expect(s.paid).toBe(false);
+    await runSession(deps, s);
+    expect(deps.pay).toHaveBeenCalledTimes(2);
+  });
+
+  it("retries payment_not_found a few times while the payment becomes visible", async () => {
+    const lookup = vi
+      .fn()
+      .mockRejectedValueOnce(new ApiError("payment_not_found", "x", 402))
+      .mockRejectedValueOnce(new ApiError("payment_not_found", "x", 402))
+      .mockResolvedValueOnce(found);
+    const deps = { pay: vi.fn(), lookup, sleep: vi.fn(async () => undefined) };
+    await expect(runSession(deps, mk())).resolves.toEqual(found);
+    expect(lookup).toHaveBeenCalledTimes(3);
+    expect(deps.sleep).toHaveBeenCalledTimes(2);
+  });
+
+  it("gives up after the retries", async () => {
+    const lookup = vi.fn().mockRejectedValue(new ApiError("payment_not_found", "x", 402));
+    const deps = { pay: vi.fn(), lookup, sleep: vi.fn(async () => undefined) };
+    const s = mk();
+    await expect(runSession(deps, s)).rejects.toMatchObject({ kind: "payment_not_found" });
+    expect(lookup).toHaveBeenCalledTimes(4);
+    expect(s.paid).toBe(true); // ödendi: "Try again" tekrar ödetmez
+  });
+
+  it.each(["payment_already_used", "rate_limited", "chain_error"] as const)("does not retry %s", async (kind) => {
+    const lookup = vi.fn().mockRejectedValue(new ApiError(kind, "x"));
+    await expect(runSession({ pay: vi.fn(), lookup, sleep: vi.fn() }, mk())).rejects.toMatchObject({ kind });
+    expect(lookup).toHaveBeenCalledOnce();
+  });
+});
+
+describe("describeError", () => {
+  it("matches the designed error cards", () => {
+    expect(describeError(new ApiError("payment_not_found", ""))).toMatchObject({ title: "Payment not found", action: "retry" });
+    expect(describeError(new ApiError("payment_already_used", ""))).toMatchObject({
+      title: "This payment was already used",
+      action: "restart",
+      actionLabel: "Start new lookup",
+    });
+    expect(describeError(new ApiError("rate_limited", ""))).toMatchObject({
+      title: "Too many requests, please wait a moment",
+      waitSeconds: 30,
+    });
+  });
+  it("explains wallet and payment failures without blaming the user", () => {
+    expect(describeError(new WalletError("rejected", "")).body).toMatch(/Nothing was charged/);
+    expect(describeError(new PaymentError("insufficient_funds", "")).title).toBe("Not enough XLM");
+    expect(describeError(new Error("boom")).title).toBe("Something went wrong");
+  });
+});
+
+describe("helpers", () => {
+  it("shortens addresses", () => {
+    expect(shortAddress("GBDEABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPIYRB")).toBe("GBDE…IYRB");
+  });
+  it("formats the report date", () => {
+    expect(formatReportDate(Date.UTC(2026, 11, 8, 12) / 1000)).toBe("8 Dec 2026");
+  });
+});
