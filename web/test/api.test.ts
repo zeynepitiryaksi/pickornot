@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ApiError, fetchConfig, lookup } from "../src/lib/api";
+import { ApiError, fetchConfig, lookup, tag } from "../src/lib/api";
 
 const json = (status: number, body: unknown) =>
   vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }));
@@ -54,5 +54,26 @@ describe("fetchConfig", () => {
   });
   it("rejects an incomplete config", async () => {
     await expect(fetchConfig(json(200, { network: "testnet" }), "")).rejects.toBeInstanceOf(ApiError);
+  });
+});
+
+describe("tag", () => {
+  it("returns added and sends only phone and nonce", async () => {
+    const f = json(200, { status: "added" });
+    await expect(tag("+905550001111", "a".repeat(64), f, "")).resolves.toEqual({ status: "added" });
+    const [url, init] = f.mock.calls[0];
+    expect(url).toBe("/api/tag");
+    expect(JSON.parse(init.body)).toEqual({ phone: "+905550001111", nonce: "a".repeat(64) });
+  });
+  it("returns already_labeled", async () => {
+    await expect(tag("+1", "n", json(200, { status: "already_labeled", refunded: true }), "")).resolves.toEqual({
+      status: "already_labeled",
+      refunded: true,
+    });
+  });
+  it("maps errors like lookup does", async () => {
+    await expect(tag("+1", "n", json(402, { error: "payment_not_found" }), "")).rejects.toMatchObject({ kind: "payment_not_found" });
+    await expect(tag("+1", "n", json(409, {}), "")).rejects.toMatchObject({ kind: "payment_already_used" });
+    await expect(tag("+1", "n", json(200, { status: "wat" }), "")).rejects.toBeInstanceOf(ApiError);
   });
 });

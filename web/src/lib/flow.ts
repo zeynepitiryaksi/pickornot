@@ -1,4 +1,4 @@
-import { ApiError, type LookupResult } from "./api";
+import { ApiError } from "./api";
 import { PaymentError } from "./pay";
 import { WalletError } from "./wallet";
 
@@ -9,9 +9,10 @@ export interface Session {
   paid: boolean;
 }
 
-export interface FlowDeps {
+/** `pay`: emanete para/depozito yatırır. `submit`: sunucuya numarayı ve nonce'u gönderir. */
+export interface FlowDeps<R> {
   pay(nonce: string): Promise<void>;
-  lookup(phone: string, nonce: string): Promise<LookupResult>;
+  submit(phone: string, nonce: string): Promise<R>;
   sleep(ms: number): Promise<void>;
 }
 
@@ -19,11 +20,11 @@ export interface FlowDeps {
 const NOT_FOUND_RETRIES = 3;
 const NOT_FOUND_DELAY_MS = 1500;
 
-export async function runSession(
-  deps: FlowDeps,
+export async function runSession<R>(
+  deps: FlowDeps<R>,
   session: Session,
   hooks: { onPaid?: () => void } = {},
-): Promise<LookupResult> {
+): Promise<R> {
   if (!session.paid) {
     await deps.pay(session.nonce);
     session.paid = true;
@@ -31,7 +32,7 @@ export async function runSession(
   }
   for (let attempt = 0; ; attempt++) {
     try {
-      return await deps.lookup(session.phone, session.nonce);
+      return await deps.submit(session.phone, session.nonce);
     } catch (e) {
       const retryable = e instanceof ApiError && e.kind === "payment_not_found" && attempt < NOT_FOUND_RETRIES;
       if (!retryable) throw e;
@@ -53,24 +54,32 @@ export interface UiError {
   waitSeconds?: number;
 }
 
-export function describeError(e: unknown): UiError {
+export type Mode = "lookup" | "tag";
+
+/** `mode`: hata metinleri sorguda "payment", etiket eklemede "deposit" der. */
+export function describeError(e: unknown, mode: Mode = "lookup"): UiError {
+  const tag = mode === "tag";
   if (e instanceof ApiError) {
     switch (e.kind) {
       case "payment_not_found":
         return {
           icon: "search",
-          title: "Payment not found",
-          body: "We couldn't find your payment in escrow. Check your wallet, then try again.",
+          title: tag ? "Deposit not found" : "Payment not found",
+          body: tag
+            ? "We couldn't find your deposit in escrow. Check your wallet, then try again."
+            : "We couldn't find your payment in escrow. Check your wallet, then try again.",
           action: "retry",
           actionLabel: "Try again",
         };
       case "payment_already_used":
         return {
           icon: "card",
-          title: "This payment was already used",
-          body: "Each payment covers one lookup. Start a new one to check this number.",
+          title: tag ? "This deposit was already used" : "This payment was already used",
+          body: tag
+            ? "Each deposit covers one report. Start a new one to report this number."
+            : "Each payment covers one lookup. Start a new one to check this number.",
           action: "restart",
-          actionLabel: "Start new lookup",
+          actionLabel: tag ? "Start new report" : "Start new lookup",
         };
       case "rate_limited":
         return {
@@ -85,7 +94,9 @@ export function describeError(e: unknown): UiError {
         return {
           icon: "alert",
           title: "The lookup didn't finish",
-          body: "The network was slow to answer. Try again in a moment. The same payment is never charged twice.",
+          body: tag
+            ? "The network was slow to answer. Try again in a moment. The same deposit is never locked twice."
+            : "The network was slow to answer. Try again in a moment. The same payment is never charged twice.",
           action: "retry",
           actionLabel: "Try again",
         };
@@ -120,8 +131,10 @@ export function describeError(e: unknown): UiError {
       case "rejected":
         return {
           icon: "wallet",
-          title: "Payment cancelled",
-          body: "You declined the request in your wallet. Nothing was charged.",
+          title: tag ? "Deposit cancelled" : "Payment cancelled",
+          body: tag
+            ? "You declined the request in your wallet. Nothing was locked."
+            : "You declined the request in your wallet. Nothing was charged.",
           action: "retry",
           actionLabel: "Try again",
         };
@@ -137,7 +150,9 @@ export function describeError(e: unknown): UiError {
         return {
           icon: "wallet",
           title: "Wallet problem",
-          body: "Your wallet couldn't complete the request. Nothing was charged.",
+          body: tag
+            ? "Your wallet couldn't complete the request. Nothing was locked."
+            : "Your wallet couldn't complete the request. Nothing was charged.",
           action: "retry",
           actionLabel: "Try again",
         };
@@ -148,15 +163,17 @@ export function describeError(e: unknown): UiError {
       return {
         icon: "wallet",
         title: "Not enough XLM",
-        body: "Add Testnet XLM to this wallet with Friendbot, then try again.",
+        body: tag
+          ? "The deposit is 5 XLM. Add Testnet XLM to this wallet with Friendbot, then try again."
+          : "Add Testnet XLM to this wallet with Friendbot, then try again.",
         action: "retry",
         actionLabel: "Try again",
       };
     }
     return {
       icon: "alert",
-      title: "Payment didn't go through",
-      body: "Nothing was charged. Try again in a moment.",
+      title: tag ? "Deposit didn't go through" : "Payment didn't go through",
+      body: tag ? "Nothing was locked. Try again in a moment." : "Nothing was charged. Try again in a moment.",
       action: "retry",
       actionLabel: "Try again",
     };

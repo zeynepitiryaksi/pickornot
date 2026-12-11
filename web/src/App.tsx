@@ -1,22 +1,36 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { ApiError, fetchConfig as realFetchConfig, lookup as realLookup, type LookupResult, type PublicConfig } from "./lib/api";
+import {
+  ApiError,
+  fetchConfig as realFetchConfig,
+  lookup as realLookup,
+  tag as realTag,
+  type LookupResult,
+  type PublicConfig,
+  type TagResult,
+} from "./lib/api";
 import { describeError, runSession, type Session, type UiError } from "./lib/flow";
 import { randomNonceHex } from "./lib/nonce";
-import { payIntoEscrow as realPay } from "./lib/pay";
+import { lockDeposit as realLock, payIntoEscrow as realPay, type Category } from "./lib/pay";
 import { COUNTRIES, toE164, type Country } from "./lib/phone";
 import { freighter, WalletError, type Wallet } from "./lib/wallet";
 import { ErrorCard } from "./components/ErrorCard";
 import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
 import { LookupCard, type Progress } from "./components/LookupCard";
+import { ReportResultCard } from "./components/ReportResultCard";
 import { ResultCard } from "./components/ResultCard";
 import { Steps } from "./components/Steps";
+import { Tabs, type Mode } from "./components/Tabs";
+
+type EscrowArgs = { config: PublicConfig; address: string; nonceHex: string; wallet: Wallet };
 
 export interface AppDeps {
   wallet: Wallet;
   fetchConfig: () => Promise<PublicConfig>;
   lookup: (phone: string, nonce: string) => Promise<LookupResult>;
-  pay: (opts: { config: PublicConfig; address: string; nonceHex: string; wallet: Wallet }) => Promise<void>;
+  tag: (phone: string, nonce: string) => Promise<TagResult>;
+  pay: (opts: EscrowArgs) => Promise<void>;
+  lock: (opts: EscrowArgs & { category: Category }) => Promise<void>;
   sleep: (ms: number) => Promise<void>;
 }
 
@@ -24,7 +38,9 @@ const defaultDeps: AppDeps = {
   wallet: freighter,
   fetchConfig: () => realFetchConfig(),
   lookup: (phone, nonce) => realLookup(phone, nonce),
+  tag: (phone, nonce) => realTag(phone, nonce),
   pay: realPay,
+  lock: realLock,
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 };
 
@@ -32,6 +48,7 @@ type View =
   | { name: "form" }
   | { name: "progress"; step: Exclude<Progress, null> }
   | { name: "result"; phone: string; result: LookupResult }
+  | { name: "reported"; phone: string; category: Category; result: TagResult }
   | { name: "error"; error: UiError };
 
 type Theme = "light" | "dark";
@@ -49,23 +66,38 @@ function walletNotice(e: unknown): { text: string; link?: boolean } {
   return { text: "Could not connect to the wallet." };
 }
 
+const HERO: Record<Mode, { title: string; sub: string }> = {
+  check: {
+    title: "Know before you pick up.",
+    sub: "Check any unknown number. Pay a tiny fee only if it's on the list.",
+  },
+  report: {
+    title: "Report a number. Earn from it.",
+    sub: "Lock a small deposit. You earn 80% every time someone looks the number up.",
+  },
+};
+
 export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
   const [theme, setTheme] = useState<Theme>(initialTheme);
   const [address, setAddress] = useState<string | null>(null);
   const [connecting, setConnecting] = useState(false);
   const [notice, setNotice] = useState<{ text: string; link?: boolean } | null>(null);
+  const [mode, setMode] = useState<Mode>("check");
   const [country, setCountry] = useState<Country>(COUNTRIES[0]);
   const [value, setValue] = useState("");
+  const [category, setCategory] = useState<Category>("Scam");
   const [view, setView] = useState<View>({ name: "form" });
   const config = useRef<PublicConfig | null>(null);
   const session = useRef<Session | null>(null);
+  /** Oturumun hangi modda ve hangi kategoriyle başladığı; "Try again" aynısını sürdürür. */
+  const sessionMeta = useRef<{ mode: Mode; category: Category }>({ mode: "check", category: "Scam" });
 
   useEffect(() => {
     let alive = true;
     void deps.wallet.restore().then((a) => alive && a && setAddress(a));
     void deps.fetchConfig().then(
       (c) => (config.current = c),
-      () => undefined, // başarısızsa sorgu başlarken yeniden denenir
+      () => undefined, // başarısızsa işlem başlarken yeniden denenir
     );
     return () => {
       alive = false;
@@ -96,21 +128,35 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
   }, [deps]);
 
   const run = useCallback(
-    async (s: Session, cfg: PublicConfig, payer: string) => {
+    async (s: Session, cfg: PublicConfig, payer: string, m: Mode, cat: Category) => {
       setView({ name: "progress", step: s.paid ? "looking" : "paying" });
+      const onPaid = () => setView({ name: "progress", step: "looking" });
       try {
-        const result = await runSession(
-          {
-            pay: (nonce) => deps.pay({ config: cfg, address: payer, nonceHex: nonce, wallet: deps.wallet }),
-            lookup: deps.lookup,
-            sleep: deps.sleep,
-          },
-          s,
-          { onPaid: () => setView({ name: "progress", step: "looking" }) },
-        );
-        setView({ name: "result", phone: s.phone, result });
+        if (m === "check") {
+          const result = await runSession<LookupResult>(
+            {
+              pay: (nonce) => deps.pay({ config: cfg, address: payer, nonceHex: nonce, wallet: deps.wallet }),
+              submit: deps.lookup,
+              sleep: deps.sleep,
+            },
+            s,
+            { onPaid },
+          );
+          setView({ name: "result", phone: s.phone, result });
+        } else {
+          const result = await runSession<TagResult>(
+            {
+              pay: (nonce) => deps.lock({ config: cfg, address: payer, nonceHex: nonce, wallet: deps.wallet, category: cat }),
+              submit: deps.tag,
+              sleep: deps.sleep,
+            },
+            s,
+            { onPaid },
+          );
+          setView({ name: "reported", phone: s.phone, category: cat, result });
+        }
       } catch (e) {
-        setView({ name: "error", error: describeError(e) });
+        setView({ name: "error", error: describeError(e, m === "check" ? "lookup" : "tag") });
       }
     },
     [deps],
@@ -125,12 +171,13 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
       try {
         cfg = config.current = await deps.fetchConfig();
       } catch {
-        setView({ name: "error", error: describeError(new ApiError("network", "unreachable")) });
+        setView({ name: "error", error: describeError(new ApiError("network", "unreachable"), mode === "check" ? "lookup" : "tag") });
         return;
       }
     }
     session.current = { phone: check.e164, nonce: randomNonceHex(), paid: false };
-    await run(session.current, cfg, address);
+    sessionMeta.current = { mode, category };
+    await run(session.current, cfg, address, mode, category);
   };
 
   const reset = () => {
@@ -139,10 +186,16 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
     setView({ name: "form" });
   };
 
+  const switchMode = (m: Mode) => {
+    session.current = null;
+    setValue("");
+    setMode(m);
+  };
+
   const onErrorAction = (action: UiError["action"]) => {
     const s = session.current;
     const cfg = config.current;
-    if (action === "retry" && s && cfg && address) void run(s, cfg, address);
+    if (action === "retry" && s && cfg && address) void run(s, cfg, address, sessionMeta.current.mode, sessionMeta.current.category);
     else if (action === "retry" && !s) setView({ name: "form" });
     else if (action === "retry") void start();
     else {
@@ -152,6 +205,7 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
   };
 
   const progress: Progress = view.name === "progress" ? view.step : null;
+  const showForm = view.name === "form" || view.name === "progress";
 
   return (
     <div className="app">
@@ -173,26 +227,33 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
       )}
       <main className="main">
         <div className="column">
-          {(view.name === "form" || view.name === "progress") && (
+          {showForm && (
             <>
-              <h1 className="hero-title">Know before you pick up.</h1>
-              <p className="hero-sub">Check any unknown number. Pay a tiny fee only if it's on the list.</p>
+              <Tabs mode={mode} onChange={switchMode} disabled={view.name === "progress"} />
+              <h1 className="hero-title">{HERO[mode].title}</h1>
+              <p className="hero-sub">{HERO[mode].sub}</p>
               <LookupCard
+                mode={mode}
                 country={country}
                 onCountry={setCountry}
                 value={value}
                 onValue={setValue}
                 check={check}
+                category={category}
+                onCategory={setCategory}
                 walletConnected={address !== null}
                 connecting={connecting}
                 progress={progress}
                 onSubmit={() => void start()}
                 onConnect={() => void connect()}
               />
-              <Steps />
+              <Steps mode={mode} />
             </>
           )}
           {view.name === "result" && <ResultCard phone={view.phone} result={view.result} onReset={reset} />}
+          {view.name === "reported" && (
+            <ReportResultCard phone={view.phone} category={view.category} result={view.result} onReset={reset} />
+          )}
           {view.name === "error" && <ErrorCard error={view.error} onAction={() => onErrorAction(view.error.action)} />}
         </div>
       </main>

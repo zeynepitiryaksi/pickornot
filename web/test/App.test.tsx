@@ -13,7 +13,9 @@ function makeDeps(over: Partial<AppDeps> = {}): AppDeps {
     wallet: { connect: vi.fn(async () => ADDRESS), restore: vi.fn(async () => null), sign: vi.fn() },
     fetchConfig: vi.fn(async () => config),
     lookup: vi.fn(async () => ({ status: "found", category: "Scam", labeledAt: Date.UTC(2026, 11, 8, 12) / 1000 }) as const),
+    tag: vi.fn(async () => ({ status: "added" }) as const),
     pay: vi.fn(async () => undefined),
+    lock: vi.fn(async () => undefined),
     sleep: vi.fn(async () => undefined),
     ...over,
   };
@@ -193,5 +195,111 @@ describe("App", () => {
     expect(document.documentElement.dataset.theme).toBe("dark");
     expect(localStorage.getItem("pickornot-theme")).toBe("dark");
     await waitFor(() => expect(screen.getByRole("button", { name: "Switch to light theme" })).toBeInTheDocument());
+  });
+
+  describe("Report a number", () => {
+    async function openReport(user: ReturnType<typeof userEvent.setup>) {
+      await user.click(screen.getByRole("tab", { name: "Report a number" }));
+    }
+
+    it("switches the screen and keeps the button disabled until the number is valid", async () => {
+      const user = userEvent.setup();
+      render(<App deps={makeDeps()} />);
+      await openReport(user);
+      expect(screen.getByRole("heading", { name: /Report a number/ })).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Report number" })).toBeDisabled();
+      expect(screen.getByText(/5 XLM deposit/)).toBeInTheDocument();
+      expect(screen.getByText(/never a private person/)).toBeInTheDocument();
+    });
+
+    it("locks the deposit with the chosen category, then asks the server to add the label", async () => {
+      const user = userEvent.setup();
+      const deps = makeDeps();
+      render(<App deps={deps} />);
+      await openReport(user);
+      await connectAndType(user);
+      await user.click(screen.getByRole("radio", { name: /Spam/ }));
+      await user.click(screen.getByRole("button", { name: "Report number" }));
+
+      expect(await screen.findByRole("heading", { name: "Number reported" })).toBeInTheDocument();
+      expect(screen.getByText("Reported as spam")).toBeInTheDocument();
+      expect(screen.getByText("5 XLM locked")).toBeInTheDocument();
+
+      const args = vi.mocked(deps.lock).mock.calls[0][0];
+      expect(args.category).toBe("Spam");
+      expect(args.address).toBe(ADDRESS);
+      expect(deps.tag).toHaveBeenCalledWith("+905550001111", args.nonceHex);
+      expect(deps.pay).not.toHaveBeenCalled();
+      expect(deps.lookup).not.toHaveBeenCalled();
+    });
+
+    it("defaults to Scam", async () => {
+      const user = userEvent.setup();
+      const deps = makeDeps();
+      render(<App deps={deps} />);
+      await openReport(user);
+      await connectAndType(user);
+      await user.click(screen.getByRole("button", { name: "Report number" }));
+      await screen.findByRole("heading", { name: "Number reported" });
+      expect(vi.mocked(deps.lock).mock.calls[0][0].category).toBe("Scam");
+      expect(screen.getByText("Reported as a scam")).toBeInTheDocument();
+    });
+
+    it("shows the refund when the number was already reported", async () => {
+      const user = userEvent.setup();
+      const deps = makeDeps({ tag: vi.fn(async () => ({ status: "already_labeled", refunded: true }) as const) });
+      render(<App deps={deps} />);
+      await openReport(user);
+      await connectAndType(user);
+      await user.click(screen.getByRole("button", { name: "Report number" }));
+      expect(await screen.findByRole("heading", { name: "Already on the list" })).toBeInTheDocument();
+      expect(screen.getByText("Refunded: 5 XLM")).toBeInTheDocument();
+    });
+
+    it("uses deposit wording in errors", async () => {
+      const user = userEvent.setup();
+      const deps = makeDeps({ tag: vi.fn().mockRejectedValue(new ApiError("payment_not_found", "x", 402)) });
+      render(<App deps={deps} />);
+      await openReport(user);
+      await connectAndType(user);
+      await user.click(screen.getByRole("button", { name: "Report number" }));
+      expect(await screen.findByText("Deposit not found")).toBeInTheDocument();
+    });
+
+    it("does not lock the deposit twice when retrying after a chain error", async () => {
+      const user = userEvent.setup();
+      const tag = vi
+        .fn()
+        .mockRejectedValueOnce(new ApiError("chain_error", "x", 502))
+        .mockResolvedValueOnce({ status: "added" });
+      const deps = makeDeps({ tag });
+      render(<App deps={deps} />);
+      await openReport(user);
+      await connectAndType(user);
+      await user.click(screen.getByRole("button", { name: "Report number" }));
+      await user.click(await screen.findByRole("button", { name: "Try again" }));
+      await screen.findByRole("heading", { name: "Number reported" });
+      expect(deps.lock).toHaveBeenCalledTimes(1);
+      expect(tag.mock.calls[0][1]).toBe(tag.mock.calls[1][1]);
+    });
+
+    it("explains a cancelled deposit without charging", async () => {
+      const user = userEvent.setup();
+      const deps = makeDeps({ lock: vi.fn().mockRejectedValue(new WalletError("rejected", "no")) });
+      render(<App deps={deps} />);
+      await openReport(user);
+      await connectAndType(user);
+      await user.click(screen.getByRole("button", { name: "Report number" }));
+      expect(await screen.findByText("Deposit cancelled")).toBeInTheDocument();
+      expect(deps.tag).not.toHaveBeenCalled();
+    });
+
+    it("clears the typed number when switching tabs", async () => {
+      const user = userEvent.setup();
+      render(<App deps={makeDeps()} />);
+      await user.type(screen.getByLabelText("Phone number"), "5550001111");
+      await openReport(user);
+      expect(screen.getByLabelText("Phone number")).toHaveValue("");
+    });
   });
 });

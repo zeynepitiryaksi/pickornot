@@ -1,16 +1,22 @@
 import { useId } from "react";
-import { FEE_XLM } from "../lib/constants";
+import { DEPOSIT_XLM, FEE_XLM } from "../lib/constants";
 import { COUNTRIES, phoneHint, type Country, type PhoneCheck } from "../lib/phone";
-import { Check, Chevron } from "./icons";
+import type { Category } from "../lib/pay";
+import { Chevron } from "./icons";
+import { ProgressList } from "./ProgressList";
+import type { Mode } from "./Tabs";
 
 export type Progress = "paying" | "looking" | null;
 
 interface Props {
+  mode: Mode;
   country: Country;
   onCountry: (c: Country) => void;
   value: string;
   onValue: (v: string) => void;
   check: PhoneCheck;
+  category: Category;
+  onCategory: (c: Category) => void;
   walletConnected: boolean;
   connecting: boolean;
   progress: Progress;
@@ -20,6 +26,7 @@ interface Props {
 
 export function LookupCard(p: Props) {
   const id = useId();
+  const report = p.mode === "report";
   const busy = p.progress !== null;
   const valid = p.check.ok;
   const hint = !p.check.ok && p.value.trim() !== "" ? phoneHint(p.check.reason) : null;
@@ -74,30 +81,45 @@ export function LookupCard(p: Props) {
         </p>
       )}
 
+      {report && (
+        <fieldset className="kind" disabled={busy}>
+          <legend className="label">What kind of number is it?</legend>
+          <div className="kind-options">
+            {(["Scam", "Spam"] as const).map((c) => (
+              <label key={c} className={`kind-option kind-${c.toLowerCase()}${p.category === c ? " kind-selected" : ""}`}>
+                <input type="radio" name={`${id}-kind`} value={c} checked={p.category === c} onChange={() => p.onCategory(c)} />
+                <strong>{c}</strong>
+                <span>{c === "Scam" ? "Tries to steal money or data" : "Unwanted sales or promo calls"}</span>
+              </label>
+            ))}
+          </div>
+        </fieldset>
+      )}
+
       {busy ? (
-        <>
-          <ol className="progress" aria-live="polite">
-            <li className={p.progress === "paying" ? "active" : "done"}>
-              <span className="step-icon">{p.progress === "paying" ? <span className="spinner" /> : <Check width={14} height={14} />}</span>
-              <span>Paying {FEE_XLM} XLM into escrow…</span>
-            </li>
-            <li className={p.progress === "looking" ? "active" : "pending"}>
-              <span className="step-icon">{p.progress === "looking" ? <span className="spinner" /> : <span className="ring" />}</span>
-              <span>Looking up the number…</span>
-            </li>
-          </ol>
-          <p className="helper">
-            {p.progress === "paying" ? "Confirm the payment in your wallet. " : "This takes a few seconds. "}Keep this tab open.
-          </p>
-        </>
+        <ProgressList
+          step={p.progress ?? "paying"}
+          payingText={report ? `Locking ${DEPOSIT_XLM} XLM deposit…` : `Paying ${FEE_XLM} XLM into escrow…`}
+          lookingText={report ? "Adding the number to the list…" : "Looking up the number…"}
+          hint={`${p.progress === "paying" ? "Confirm the request in your wallet. " : "This takes a few seconds. "}Keep this tab open.`}
+        />
       ) : (
         <>
           <button type="submit" className="btn btn-primary btn-block" disabled={!valid || p.connecting}>
-            {!p.walletConnected && valid ? (p.connecting ? "Connecting…" : "Connect wallet to continue") : "Check number"}
+            {!p.walletConnected && valid
+              ? p.connecting
+                ? "Connecting…"
+                : "Connect wallet to continue"
+              : report
+                ? "Report number"
+                : "Check number"}
           </button>
           <p className="helper">
-            {FEE_XLM} XLM per lookup. No record found? You're not charged.
+            {report
+              ? `${DEPOSIT_XLM} XLM deposit, locked while your report stands. You earn 80% of every lookup.`
+              : `${FEE_XLM} XLM per lookup. No record found? You're not charged.`}
           </p>
+          {report && <p className="helper helper-note">Only report numbers used for scams or spam, never a private person.</p>}
         </>
       )}
     </form>

@@ -1,4 +1,4 @@
-import { Address, BASE_FEE, Contract, nativeToScVal, rpc, Transaction, TransactionBuilder } from "@stellar/stellar-sdk";
+import { Address, BASE_FEE, Contract, nativeToScVal, rpc, Transaction, TransactionBuilder, xdr } from "@stellar/stellar-sdk";
 import type { PublicConfig } from "./api";
 import type { Wallet } from "./wallet";
 
@@ -18,17 +18,36 @@ function hexToBytes(hex: string): Uint8Array {
   return out;
 }
 
-/**
- * Sözleşmede query(payer, nonce) çağırır: ücret emanete kilitlenir.
- * Adımlar: işlemi kur -> simüle et/hazırla -> cüzdanda imzala -> gönder -> sonucu bekle.
- */
-export async function payIntoEscrow(opts: {
+export type Category = "Spam" | "Scam";
+
+interface EscrowOpts {
   config: PublicConfig;
   address: string;
   nonceHex: string;
   wallet: Wallet;
   server?: rpc.Server;
-}): Promise<void> {
+}
+
+/** Sözleşmede query(payer, nonce) çağırır: sorgu ücreti emanete kilitlenir. */
+export function payIntoEscrow(opts: EscrowOpts): Promise<void> {
+  return callEscrow("query", [], opts);
+}
+
+/**
+ * Sözleşmede submit_label(tagger, nonce, category) çağırır: depozito emanete kilitlenir.
+ * Numara ya da anahtar BURADA YOK; etiketi sunucu yazar.
+ */
+export function lockDeposit(opts: EscrowOpts & { category: Category }): Promise<void> {
+  // Birim değerli enum, sözleşmede [Sembol] biçimindedir.
+  const category = xdr.ScVal.scvVec([xdr.ScVal.scvSymbol(opts.category)]);
+  return callEscrow("submit_label", [category], opts);
+}
+
+/**
+ * Emanet çağrısı: işlemi kur -> simüle et/hazırla -> cüzdanda imzala -> gönder -> sonucu bekle.
+ * Her iki çağrıda da ilk iki argüman (adres, nonce) ortaktır.
+ */
+async function callEscrow(fn: "query" | "submit_label", extraArgs: xdr.ScVal[], opts: EscrowOpts): Promise<void> {
   const { config, address, nonceHex, wallet } = opts;
   const server = opts.server ?? new rpc.Server(config.rpcUrl);
 
@@ -42,9 +61,10 @@ export async function payIntoEscrow(opts: {
   const tx = new TransactionBuilder(account, { fee: BASE_FEE, networkPassphrase: config.networkPassphrase })
     .addOperation(
       new Contract(config.contractId).call(
-        "query",
+        fn,
         new Address(address).toScVal(),
         nativeToScVal(hexToBytes(nonceHex), { type: "bytes" }),
+        ...extraArgs,
       ),
     )
     .setTimeout(120)

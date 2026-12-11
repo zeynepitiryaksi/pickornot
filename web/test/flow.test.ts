@@ -12,7 +12,7 @@ describe("runSession", () => {
     const order: string[] = [];
     const deps = {
       pay: vi.fn(async () => void order.push("pay")),
-      lookup: vi.fn(async () => (order.push("lookup"), found)),
+      submit: vi.fn(async () => (order.push("lookup"), found)),
       sleep: vi.fn(async () => undefined),
     };
     const s = mk();
@@ -24,7 +24,7 @@ describe("runSession", () => {
   });
 
   it("does not pay again on retry of a paid session", async () => {
-    const deps = { pay: vi.fn(), lookup: vi.fn(async () => found), sleep: vi.fn() };
+    const deps = { pay: vi.fn(), submit: vi.fn(async () => found), sleep: vi.fn() };
     const s = { ...mk(), paid: true };
     await runSession(deps, s);
     expect(deps.pay).not.toHaveBeenCalled();
@@ -33,7 +33,7 @@ describe("runSession", () => {
   it("keeps paid=false when payment fails, so retry pays", async () => {
     const deps = {
       pay: vi.fn().mockRejectedValueOnce(new WalletError("rejected", "no")).mockResolvedValueOnce(undefined),
-      lookup: vi.fn(async () => found),
+      submit: vi.fn(async () => found),
       sleep: vi.fn(),
     };
     const s = mk();
@@ -49,7 +49,7 @@ describe("runSession", () => {
       .mockRejectedValueOnce(new ApiError("payment_not_found", "x", 402))
       .mockRejectedValueOnce(new ApiError("payment_not_found", "x", 402))
       .mockResolvedValueOnce(found);
-    const deps = { pay: vi.fn(), lookup, sleep: vi.fn(async () => undefined) };
+    const deps = { pay: vi.fn(), submit: lookup, sleep: vi.fn(async () => undefined) };
     await expect(runSession(deps, mk())).resolves.toEqual(found);
     expect(lookup).toHaveBeenCalledTimes(3);
     expect(deps.sleep).toHaveBeenCalledTimes(2);
@@ -57,7 +57,7 @@ describe("runSession", () => {
 
   it("gives up after the retries", async () => {
     const lookup = vi.fn().mockRejectedValue(new ApiError("payment_not_found", "x", 402));
-    const deps = { pay: vi.fn(), lookup, sleep: vi.fn(async () => undefined) };
+    const deps = { pay: vi.fn(), submit: lookup, sleep: vi.fn(async () => undefined) };
     const s = mk();
     await expect(runSession(deps, s)).rejects.toMatchObject({ kind: "payment_not_found" });
     expect(lookup).toHaveBeenCalledTimes(4);
@@ -66,7 +66,7 @@ describe("runSession", () => {
 
   it.each(["payment_already_used", "rate_limited", "chain_error"] as const)("does not retry %s", async (kind) => {
     const lookup = vi.fn().mockRejectedValue(new ApiError(kind, "x"));
-    await expect(runSession({ pay: vi.fn(), lookup, sleep: vi.fn() }, mk())).rejects.toMatchObject({ kind });
+    await expect(runSession({ pay: vi.fn(), submit: lookup, sleep: vi.fn() }, mk())).rejects.toMatchObject({ kind });
     expect(lookup).toHaveBeenCalledOnce();
   });
 });
@@ -88,6 +88,21 @@ describe("describeError", () => {
     expect(describeError(new WalletError("rejected", "")).body).toMatch(/Nothing was charged/);
     expect(describeError(new PaymentError("insufficient_funds", "")).title).toBe("Not enough XLM");
     expect(describeError(new Error("boom")).title).toBe("Something went wrong");
+  });
+});
+
+describe("describeError (tag mode)", () => {
+  it("talks about deposits and reports, not payments and lookups", () => {
+    expect(describeError(new ApiError("payment_not_found", ""), "tag").title).toBe("Deposit not found");
+    expect(describeError(new ApiError("payment_already_used", ""), "tag")).toMatchObject({
+      title: "This deposit was already used",
+      actionLabel: "Start new report",
+    });
+    expect(describeError(new WalletError("rejected", ""), "tag").body).toMatch(/Nothing was locked/);
+    expect(describeError(new PaymentError("insufficient_funds", ""), "tag").body).toMatch(/5 XLM/);
+  });
+  it("lookup mode keeps the original wording", () => {
+    expect(describeError(new ApiError("payment_not_found", "")).title).toBe("Payment not found");
   });
 });
 

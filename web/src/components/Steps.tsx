@@ -1,25 +1,32 @@
 import { Dialpad, Lock, ShieldCheck } from "./icons";
+import type { Mode } from "./Tabs";
 
-export function Steps() {
+const TEXT: Record<Mode, [string, string, string]> = {
+  check: ["1. Enter a number", "2. Pay into escrow", "3. See the result"],
+  report: ["1. Enter a number", "2. Lock a deposit", "3. Earn from lookups"],
+};
+
+export function Steps({ mode = "check" }: { mode?: Mode }) {
+  const [a, b, c] = TEXT[mode];
   return (
     <ul className="steps">
       <li>
         <span className="step-badge">
           <Dialpad width={18} height={18} />
         </span>
-        1. Enter a number
+        {a}
       </li>
       <li>
         <span className="step-badge">
           <Lock width={18} height={18} />
         </span>
-        2. Pay into escrow
+        {b}
       </li>
       <li>
         <span className="step-badge">
           <ShieldCheck width={18} height={18} />
         </span>
-        3. See the result
+        {c}
       </li>
     </ul>
   );

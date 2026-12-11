@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { Account, Keypair, rpc, StrKey, Networks, TransactionBuilder, Contract, BASE_FEE } from "@stellar/stellar-sdk";
 import { describe, expect, it, vi } from "vitest";
-import { payIntoEscrow, PaymentError } from "../src/lib/pay";
+import { lockDeposit, payIntoEscrow, PaymentError } from "../src/lib/pay";
 import type { Wallet } from "../src/lib/wallet";
 
 const address = Keypair.random().publicKey();
@@ -83,5 +83,44 @@ describe("payIntoEscrow", () => {
     await expect(payIntoEscrow({ config, address, nonceHex, wallet: wallet(), server: bad })).rejects.toBeInstanceOf(PaymentError);
     const failed = fakeServer({ pollTransaction: vi.fn(async () => ({ status: rpc.Api.GetTransactionStatus.FAILED })) });
     await expect(payIntoEscrow({ config, address, nonceHex, wallet: wallet(), server: failed })).rejects.toBeInstanceOf(PaymentError);
+  });
+
+  it("query uses function 'query' with 2 arguments", async () => {
+    const w = wallet();
+    await payIntoEscrow({ config, address, nonceHex, wallet: w, server: fakeServer() });
+    const tx = TransactionBuilder.fromXDR(w.sign.mock.calls[0][0], Networks.TESTNET) as unknown as {
+      operations: { func: { invokeContract: { functionName: string | Uint8Array; args: unknown[] } } }[];
+    };
+    const call = tx.operations[0].func.invokeContract;
+    expect(String(call.functionName)).toBe("query");
+    expect(call.args).toHaveLength(2);
+  });
+});
+
+describe("lockDeposit", () => {
+  it.each(["Scam", "Spam"] as const)("calls submit_label(tagger, nonce, %s) and never includes a phone number", async (category) => {
+    const server = fakeServer();
+    const w = wallet();
+    await lockDeposit({ config, address, nonceHex, wallet: w, server, category });
+
+    const tx = TransactionBuilder.fromXDR(w.sign.mock.calls[0][0], Networks.TESTNET) as unknown as {
+      operations: { func: { invokeContract: { functionName: string | Uint8Array; args: unknown[] } } }[];
+    };
+    const call = tx.operations[0].func.invokeContract;
+    expect(String(call.functionName)).toBe("submit_label");
+    expect(call.args).toHaveLength(3); // adres, nonce, kategori
+    expect(JSON.stringify(call.args, (_k, v) => (typeof v === "bigint" ? v.toString() : v))).toContain(category);
+    expect(server.sendTransaction).toHaveBeenCalledOnce();
+  });
+
+  it("treats NonceUsed (#5) as already locked", async () => {
+    const server = fakeServer({
+      prepareTransaction: vi.fn(async () => {
+        throw new Error("HostError: Error(Contract, #5)");
+      }),
+    });
+    const w = wallet();
+    await expect(lockDeposit({ config, address, nonceHex, wallet: w, server, category: "Scam" })).resolves.toBeUndefined();
+    expect(w.sign).not.toHaveBeenCalled();
   });
 });
