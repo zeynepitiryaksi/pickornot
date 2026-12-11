@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App, type AppDeps } from "../src/App";
 import { ApiError } from "../src/lib/api";
+import { PaymentError } from "../src/lib/pay";
 import { WalletError } from "../src/lib/wallet";
 
 const ADDRESS = "GBDEABCDEFGHIJKLMNOPQRSTUVWXYZ234567ABCDEFGHIJKLMNOPIYRB";
@@ -16,6 +17,8 @@ function makeDeps(over: Partial<AppDeps> = {}): AppDeps {
     tag: vi.fn(async () => ({ status: "added" }) as const),
     pay: vi.fn(async () => undefined),
     lock: vi.fn(async () => undefined),
+    readEarnings: vi.fn(async () => 800_000n),
+    claim: vi.fn(async () => 800_000n),
     sleep: vi.fn(async () => undefined),
     ...over,
   };
@@ -199,7 +202,7 @@ describe("App", () => {
 
   describe("Report a number", () => {
     async function openReport(user: ReturnType<typeof userEvent.setup>) {
-      await user.click(screen.getByRole("tab", { name: "Report a number" }));
+      await user.click(screen.getByRole("tab", { name: "Report" }));
     }
 
     it("switches the screen and keeps the button disabled until the number is valid", async () => {
@@ -300,6 +303,68 @@ describe("App", () => {
       await user.type(screen.getByLabelText("Phone number"), "5550001111");
       await openReport(user);
       expect(screen.getByLabelText("Phone number")).toHaveValue("");
+    });
+  });
+
+  describe("Earnings", () => {
+    const openEarnings = (user: ReturnType<typeof userEvent.setup>) => user.click(screen.getByRole("tab", { name: "Earnings" }));
+
+    it("asks to connect the wallet first", async () => {
+      const user = userEvent.setup();
+      render(<App deps={makeDeps()} />);
+      await openEarnings(user);
+      expect(screen.getByText(/Connect your wallet to see/)).toBeInTheDocument();
+    });
+
+    it("shows the balance in XLM and withdraws it", async () => {
+      const user = userEvent.setup();
+      const deps = makeDeps();
+      vi.mocked(deps.readEarnings).mockResolvedValueOnce(800_000n).mockResolvedValue(0n);
+      render(<App deps={deps} />);
+      await user.click(screen.getByRole("button", { name: "Connect wallet" }));
+      await screen.findByText("GBDE…IYRB");
+      await openEarnings(user);
+
+      expect(await screen.findByText("0.08")).toBeInTheDocument();
+      await user.click(screen.getByRole("button", { name: "Withdraw 0.08 XLM" }));
+
+      expect(await screen.findByText("Withdrawn 0.08 XLM to your wallet.")).toBeInTheDocument();
+      expect(vi.mocked(deps.claim).mock.calls[0][0]).toMatchObject({ address: ADDRESS });
+      expect(await screen.findByRole("button", { name: "Nothing to withdraw yet" })).toBeDisabled();
+    });
+
+    it("disables the button when there is nothing to withdraw", async () => {
+      const user = userEvent.setup();
+      const deps = makeDeps({ readEarnings: vi.fn(async () => 0n) });
+      render(<App deps={deps} />);
+      await user.click(screen.getByRole("button", { name: "Connect wallet" }));
+      await screen.findByText("GBDE…IYRB");
+      await openEarnings(user);
+      expect(await screen.findByRole("button", { name: "Nothing to withdraw yet" })).toBeDisabled();
+      expect(deps.claim).not.toHaveBeenCalled();
+    });
+
+    it("explains a declined withdrawal and keeps the balance", async () => {
+      const user = userEvent.setup();
+      const deps = makeDeps({ claim: vi.fn().mockRejectedValue(new WalletError("rejected", "no")) });
+      render(<App deps={deps} />);
+      await user.click(screen.getByRole("button", { name: "Connect wallet" }));
+      await screen.findByText("GBDE…IYRB");
+      await openEarnings(user);
+      await user.click(await screen.findByRole("button", { name: "Withdraw 0.08 XLM" }));
+      expect(await screen.findByText(/Nothing was withdrawn/)).toBeInTheDocument();
+      expect(screen.getByRole("button", { name: "Withdraw 0.08 XLM" })).toBeEnabled();
+    });
+
+    it("shows an error with retry when the balance cannot be read", async () => {
+      const user = userEvent.setup();
+      const readEarnings = vi.fn().mockRejectedValueOnce(new PaymentError("failed", "x")).mockResolvedValueOnce(800_000n);
+      render(<App deps={makeDeps({ readEarnings })} />);
+      await user.click(screen.getByRole("button", { name: "Connect wallet" }));
+      await screen.findByText("GBDE…IYRB");
+      await openEarnings(user);
+      await user.click(await screen.findByRole("button", { name: "Try again" }));
+      expect(await screen.findByRole("button", { name: "Withdraw 0.08 XLM" })).toBeInTheDocument();
     });
   });
 });

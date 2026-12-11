@@ -9,7 +9,7 @@ import type { Mode } from "./Tabs";
 export type Progress = "paying" | "looking" | null;
 
 interface Props {
-  mode: Mode;
+  mode: Exclude<Mode, "earnings">;
   country: Country;
   onCountry: (c: Country) => void;
   value: string;

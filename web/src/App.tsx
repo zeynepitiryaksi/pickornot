@@ -10,9 +10,11 @@ import {
 } from "./lib/api";
 import { describeError, runSession, type Session, type UiError } from "./lib/flow";
 import { randomNonceHex } from "./lib/nonce";
+import { claimEarnings as realClaim, readEarnings as realRead } from "./lib/earnings";
 import { lockDeposit as realLock, payIntoEscrow as realPay, type Category } from "./lib/pay";
 import { COUNTRIES, toE164, type Country } from "./lib/phone";
 import { freighter, WalletError, type Wallet } from "./lib/wallet";
+import { EarningsPanel } from "./components/EarningsPanel";
 import { ErrorCard } from "./components/ErrorCard";
 import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
@@ -31,6 +33,8 @@ export interface AppDeps {
   tag: (phone: string, nonce: string) => Promise<TagResult>;
   pay: (opts: EscrowArgs) => Promise<void>;
   lock: (opts: EscrowArgs & { category: Category }) => Promise<void>;
+  readEarnings: (opts: { config: PublicConfig; address: string }) => Promise<bigint>;
+  claim: (opts: { config: PublicConfig; address: string; wallet: Wallet }) => Promise<bigint>;
   sleep: (ms: number) => Promise<void>;
 }
 
@@ -41,6 +45,8 @@ const defaultDeps: AppDeps = {
   tag: (phone, nonce) => realTag(phone, nonce),
   pay: realPay,
   lock: realLock,
+  readEarnings: realRead,
+  claim: realClaim,
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 };
 
@@ -59,7 +65,7 @@ function initialTheme(): Theme {
 
 function walletNotice(e: unknown): { text: string; link?: boolean } {
   if (e instanceof WalletError) {
-    if (e.kind === "not_installed") return { text: "Freighter wallet not found. Install it, then reload this page.", link: true };
+    if (e.kind === "not_installed") return { text: "Freighter wallet not found. Install and unlock it, allow it on this site, then reload this page.", link: true };
     if (e.kind === "rejected") return { text: "Connection cancelled." };
     return { text: e.message };
   }
@@ -74,6 +80,10 @@ const HERO: Record<Mode, { title: string; sub: string }> = {
   report: {
     title: "Report a number. Earn from it.",
     sub: "Lock a small deposit. You earn 80% every time someone looks the number up.",
+  },
+  earnings: {
+    title: "Your earnings.",
+    sub: "Every lookup of a number you reported pays you 80% of the fee.",
   },
 };
 
@@ -90,7 +100,7 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
   const config = useRef<PublicConfig | null>(null);
   const session = useRef<Session | null>(null);
   /** Oturumun hangi modda ve hangi kategoriyle başladığı; "Try again" aynısını sürdürür. */
-  const sessionMeta = useRef<{ mode: Mode; category: Category }>({ mode: "check", category: "Scam" });
+  const sessionMeta = useRef<{ mode: Exclude<Mode, "earnings">; category: Category }>({ mode: "check", category: "Scam" });
 
   useEffect(() => {
     let alive = true;
@@ -128,7 +138,7 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
   }, [deps]);
 
   const run = useCallback(
-    async (s: Session, cfg: PublicConfig, payer: string, m: Mode, cat: Category) => {
+    async (s: Session, cfg: PublicConfig, payer: string, m: Exclude<Mode, "earnings">, cat: Category) => {
       setView({ name: "progress", step: s.paid ? "looking" : "paying" });
       const onPaid = () => setView({ name: "progress", step: "looking" });
       try {
@@ -164,8 +174,21 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
 
   const check = toE164(country.dial, value);
 
+  const getConfig = useCallback(async () => {
+    if (!config.current) config.current = await deps.fetchConfig();
+    return config.current;
+  }, [deps]);
+  const readBalance = useCallback(
+    (cfg: PublicConfig, addr: string) => deps.readEarnings({ config: cfg, address: addr }),
+    [deps],
+  );
+  const claimBalance = useCallback(
+    (cfg: PublicConfig, addr: string) => deps.claim({ config: cfg, address: addr, wallet: deps.wallet }),
+    [deps],
+  );
+
   const start = async () => {
-    if (!check.ok || !address) return;
+    if (!check.ok || !address || mode === "earnings") return;
     let cfg = config.current;
     if (!cfg) {
       try {
@@ -206,6 +229,7 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
 
   const progress: Progress = view.name === "progress" ? view.step : null;
   const showForm = view.name === "form" || view.name === "progress";
+  const formMode = mode === "earnings" ? null : mode;
 
   return (
     <div className="app">
@@ -232,8 +256,18 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
               <Tabs mode={mode} onChange={switchMode} disabled={view.name === "progress"} />
               <h1 className="hero-title">{HERO[mode].title}</h1>
               <p className="hero-sub">{HERO[mode].sub}</p>
+              {formMode === null ? (
+                <EarningsPanel
+                  address={address}
+                  connecting={connecting}
+                  onConnect={() => void connect()}
+                  getConfig={getConfig}
+                  read={readBalance}
+                  claim={claimBalance}
+                />
+              ) : (
               <LookupCard
-                mode={mode}
+                mode={formMode}
                 country={country}
                 onCountry={setCountry}
                 value={value}
@@ -247,7 +281,8 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
                 onSubmit={() => void start()}
                 onConnect={() => void connect()}
               />
-              <Steps mode={mode} />
+              )}
+              {formMode !== null && <Steps mode={formMode} />}
             </>
           )}
           {view.name === "result" && <ResultCard phone={view.phone} result={view.result} onReset={reset} />}

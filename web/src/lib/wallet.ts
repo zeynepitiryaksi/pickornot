@@ -26,10 +26,34 @@ function isRejection(message: string): boolean {
   return /reject|declin|denied|cancel/i.test(message);
 }
 
-export const freighter: Wallet = {
+/**
+ * Eklenti sayfaya biraz geç enjekte edilebilir (özellikle sayfa yenilenince).
+ * Bulana kadar kısa aralıklarla birkaç kez dener; hiç bulamazsa false döner.
+ */
+async function detect(check: () => Promise<{ isConnected: boolean; error?: unknown }>, sleep: (ms: number) => Promise<void>, attempts: number): Promise<boolean> {
+  for (let i = 0; i < attempts; i++) {
+    try {
+      const r = await check();
+      if (!r.error && r.isConnected) return true;
+    } catch {
+      /* eklenti yanıt vermedi: tekrar dene */
+    }
+    if (i < attempts - 1) await sleep(500);
+  }
+  return false;
+}
+
+export interface FreighterOptions {
+  sleep?: (ms: number) => Promise<void>;
+  attempts?: number;
+}
+
+export function createFreighter(options: FreighterOptions = {}): Wallet {
+  const sleep = options.sleep ?? ((ms: number) => new Promise<void>((r) => setTimeout(r, ms)));
+  const attempts = options.attempts ?? 6; // ~3 saniye
+  return {
   async connect() {
-    const conn = await isConnected();
-    if (conn.error || !conn.isConnected) {
+    if (!(await detect(isConnected, sleep, attempts))) {
       throw new WalletError("not_installed", "Freighter wallet was not found in this browser.");
     }
     const access = await requestAccess();
@@ -46,8 +70,7 @@ export const freighter: Wallet = {
 
   async restore() {
     try {
-      const conn = await isConnected();
-      if (conn.error || !conn.isConnected) return null;
+      if (!(await detect(isConnected, sleep, attempts))) return null;
       const a = await getAddress();
       return a.error || !a.address ? null : a.address;
     } catch {
@@ -63,4 +86,7 @@ export const freighter: Wallet = {
     }
     return res.signedTxXdr;
   },
-};
+  };
+}
+
+export const freighter: Wallet = createFreighter();

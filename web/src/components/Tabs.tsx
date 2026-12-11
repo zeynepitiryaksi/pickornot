@@ -1,4 +1,4 @@
-export type Mode = "check" | "report";
+export type Mode = "check" | "report" | "earnings";
 
 interface Props {
   mode: Mode;
@@ -21,8 +21,9 @@ export function Tabs({ mode, onChange, disabled }: Props) {
   );
   return (
     <div className="tabs" role="tablist" aria-label="What do you want to do?">
-      {tab("check", "Check a number")}
-      {tab("report", "Report a number")}
+      {tab("check", "Check")}
+      {tab("report", "Report")}
+      {tab("earnings", "Earnings")}
     </div>
   );
 }
