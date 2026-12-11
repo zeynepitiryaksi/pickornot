@@ -26,6 +26,7 @@ Bu yüzden anahtar yalnızca sunucuda kalır; etiket ekleme de sorgu gibi emanet
 Hatalar: `TagNotFound` (16), `TagAlreadySettled` (17).
 
 ## Bilinen sınırlar
+- **Varlık sızıntısı (kabul edilen v1 riski):** Biri bir numara için başvurup depozitosunun iade edilip edilmediğine bakarak numaranın zaten etiketli olduğunu öğrenebilir. Kategori (asıl değerli bilgi) sızmaz. Bunun maliyeti: ağ işlem ücreti ve depozitonun kısa süre kilitlenmesi; yani bir sorgudan ucuz değildir. `POST /api/tag` dakikada 5 istekle sınırlıdır.
 - Aynı numarayı iki kişi aynı anda gönderirse sunucunun sonuçlandırma sırası belirler; ilk gelen kazanır, diğerine iade yapılır.
 - Sunucu `settle_label` yapmazsa depozito emanette bekler. v1'de sunucu çalışırken bu olmaz; ileride zaman aşımıyla geri alma eklenebilir.
 - `add_label` hâlâ vardır (anahtarı bilen biri doğrudan ekleyebilir); arayüz bunu kullanmaz.

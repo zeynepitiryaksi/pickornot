@@ -9,6 +9,7 @@ import {
   PaymentAlreadyUsedError,
   PaymentNotFoundError,
   lookupNumber,
+  tagNumber,
 } from "./service.js";
 
 export interface PublicConfig {
@@ -25,12 +26,12 @@ export interface AppOptions {
   /** Yalnızca bu kökenden gelen tarayıcı isteklerine CORS izni verilir. */
   webOrigin: string;
   /** Dakika başına istek sınırı (IP başına). */
-  limits?: { global?: number; lookup?: number };
+  limits?: { global?: number; lookup?: number; tag?: number };
   /** false = log yok. Aksi halde yalnızca yöntem ve adres loglanır. */
   logger?: false | { level: string; stream?: Writable };
 }
 
-const lookupBodySchema = {
+const phoneNonceBodySchema = {
   type: "object",
   required: ["phone", "nonce"],
   additionalProperties: false,
@@ -118,12 +119,24 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.post(
     "/api/lookup",
     {
-      schema: { body: lookupBodySchema },
+      schema: { body: phoneNonceBodySchema },
       config: { rateLimit: { max: opts.limits?.lookup ?? 10, timeWindow: "1 minute" } },
     },
     async (req) => {
       const { phone, nonce } = req.body as { phone: string; nonce: string };
       return lookupNumber({ chain: opts.chain, hmacSecret: opts.hmacSecret }, phone, nonce);
+    },
+  );
+
+  app.post(
+    "/api/tag",
+    {
+      schema: { body: phoneNonceBodySchema },
+      config: { rateLimit: { max: opts.limits?.tag ?? 5, timeWindow: "1 minute" } },
+    },
+    async (req) => {
+      const { phone, nonce } = req.body as { phone: string; nonce: string };
+      return tagNumber({ chain: opts.chain, hmacSecret: opts.hmacSecret }, phone, nonce);
     },
   );
 

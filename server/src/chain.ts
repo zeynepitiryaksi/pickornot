@@ -37,17 +37,37 @@ export interface Label {
   status: LabelStatus;
 }
 
+export type TagStatus = "Open" | "Applied" | "Refunded";
+
+/** Etiket başvurusu: depozito emanette. Numara/anahtar zincirde YOK. */
+export interface TagRecord {
+  tagger: string;
+  category: Category;
+  deposit: bigint;
+  status: TagStatus;
+}
+
 export interface SettleResult {
   txHash: string;
   label: Label | null;
 }
 
-/** Sunucunun zincirden ihtiyaç duyduğu iki iş. Testlerde sahtesi yazılır. */
+export interface SettleLabelResult {
+  txHash: string;
+  /** true: etiket yazıldı; false: numara zaten etiketliydi, depozito iade edildi. */
+  applied: boolean;
+}
+
+/** Sunucunun zincirden ihtiyaç duyduğu işler. Testlerde sahtesi yazılır. */
 export interface Chain {
   /** Emanet kaydını okur; yoksa null. */
   getQuery(nonceHex: string): Promise<QueryRecord | null>;
   /** Emaneti anahtarla çözer (admin imzası). Kayıt varsa döner, yoksa ücret iade edilir. */
   settleQuery(nonceHex: string, keyHex: string): Promise<SettleResult>;
+  /** Etiket başvurusunu (emanetteki depozito) okur; yoksa null. */
+  getTag(nonceHex: string): Promise<TagRecord | null>;
+  /** Başvuruyu anahtarla sonuçlandırır (admin imzası): etiketi yazar ya da depozitoyu iade eder. */
+  settleLabel(nonceHex: string, keyHex: string): Promise<SettleLabelResult>;
 }
 
 export type RpcLike = Pick<
@@ -66,6 +86,7 @@ export interface ChainOptions {
 const QUERY_STATUSES: readonly QueryStatus[] = ["Open", "Charged", "Refunded"];
 const LABEL_STATUSES: readonly LabelStatus[] = ["Active", "Challenged", "Removed"];
 const CATEGORIES: readonly Category[] = ["Spam", "Scam"];
+const TAG_STATUSES: readonly TagStatus[] = ["Open", "Applied", "Refunded"];
 
 function asRecord(v: unknown): Record<string, unknown> {
   if (typeof v !== "object" || v === null || Array.isArray(v)) {
@@ -112,6 +133,16 @@ function toLabel(v: unknown): Label {
   };
 }
 
+function toTagRecord(v: unknown): TagRecord {
+  const o = asRecord(v);
+  return {
+    tagger: asString(o.tagger),
+    category: asVariant(o.category, CATEGORIES),
+    deposit: asBigInt(o.deposit),
+    status: asVariant(o.status, TAG_STATUSES),
+  };
+}
+
 /** Soroban'da Option: None = Void (JS'te null), Some(x) = x. */
 function parseOption<T>(sc: xdr.ScVal | undefined, parse: (native: unknown) => T): T | null {
   if (sc === undefined) throw new ChainError("Zincirden dönüş değeri gelmedi.");
@@ -125,6 +156,10 @@ export function parseQueryRecord(sc: xdr.ScVal): QueryRecord | null {
 
 export function parseLabel(sc: xdr.ScVal): Label | null {
   return parseOption(sc, toLabel);
+}
+
+export function parseTagRecord(sc: xdr.ScVal): TagRecord | null {
+  return parseOption(sc, toTagRecord);
 }
 
 const HEX32 = /^[0-9a-fA-F]{64}$/;
@@ -148,42 +183,65 @@ export function createChain(opts: ChainOptions): Chain {
       .build();
   }
 
+  /** Salt okuma: simüle eder, işlem göndermez. */
+  async function read(fn: string, args: xdr.ScVal[]): Promise<xdr.ScVal | undefined> {
+    const tx = await buildTx(fn, args);
+    const sim = await opts.rpc.simulateTransaction(tx);
+    if (rpc.Api.isSimulationError(sim)) {
+      throw new ChainError(`Zincir sorgusu başarısız: ${sim.error}`);
+    }
+    if (!rpc.Api.isSimulationSuccess(sim)) {
+      throw new ChainError("Zincir sorgusu beklenmeyen bir yanıt verdi.");
+    }
+    return sim.result?.retval;
+  }
+
+  /** Yazma: hazırla, admin ile imzala, gönder, sonucu bekle. */
+  async function write(fn: string, args: xdr.ScVal[]) {
+    const tx = await buildTx(fn, args);
+
+    let prepared;
+    try {
+      prepared = await opts.rpc.prepareTransaction(tx);
+    } catch (e) {
+      throw new ChainError(`İşlem hazırlanamadı: ${e instanceof Error ? e.message : String(e)}`);
+    }
+    prepared.sign(opts.admin);
+
+    const sent = await opts.rpc.sendTransaction(prepared);
+    if (sent.status !== "PENDING") {
+      throw new ChainError(`İşlem ağa kabul edilmedi (${sent.status}).`, sent.hash);
+    }
+
+    const done = await opts.rpc.pollTransaction(sent.hash, {
+      attempts: opts.pollAttempts ?? 20,
+    });
+    if (done.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
+      throw new ChainError(`İşlem sonuçlanmadı (${done.status}).`, sent.hash);
+    }
+    return { txHash: sent.hash, returnValue: done.returnValue };
+  }
+
   return {
     async getQuery(nonceHex) {
-      const tx = await buildTx("get_query", [bytes32(nonceHex)]);
-      const sim = await opts.rpc.simulateTransaction(tx);
-      if (rpc.Api.isSimulationError(sim)) {
-        throw new ChainError(`Zincir sorgusu başarısız: ${sim.error}`);
-      }
-      if (!rpc.Api.isSimulationSuccess(sim)) {
-        throw new ChainError("Zincir sorgusu beklenmeyen bir yanıt verdi.");
-      }
-      return parseOption(sim.result?.retval, toQueryRecord);
+      return parseOption(await read("get_query", [bytes32(nonceHex)]), toQueryRecord);
     },
 
     async settleQuery(nonceHex, keyHex) {
-      const tx = await buildTx("settle_query", [bytes32(nonceHex), bytes32(keyHex)]);
+      const { txHash, returnValue } = await write("settle_query", [bytes32(nonceHex), bytes32(keyHex)]);
+      return { txHash, label: parseOption(returnValue, toLabel) };
+    },
 
-      let prepared;
-      try {
-        prepared = await opts.rpc.prepareTransaction(tx);
-      } catch (e) {
-        throw new ChainError(`İşlem hazırlanamadı: ${e instanceof Error ? e.message : String(e)}`);
-      }
-      prepared.sign(opts.admin);
+    async getTag(nonceHex) {
+      return parseOption(await read("get_tag", [bytes32(nonceHex)]), toTagRecord);
+    },
 
-      const sent = await opts.rpc.sendTransaction(prepared);
-      if (sent.status !== "PENDING") {
-        throw new ChainError(`İşlem ağa kabul edilmedi (${sent.status}).`, sent.hash);
-      }
-
-      const done = await opts.rpc.pollTransaction(sent.hash, {
-        attempts: opts.pollAttempts ?? 20,
-      });
-      if (done.status !== rpc.Api.GetTransactionStatus.SUCCESS) {
-        throw new ChainError(`İşlem sonuçlanmadı (${done.status}).`, sent.hash);
-      }
-      return { txHash: sent.hash, label: parseOption(done.returnValue, toLabel) };
+    async settleLabel(nonceHex, keyHex) {
+      const { txHash, returnValue } = await write("settle_label", [bytes32(nonceHex), bytes32(keyHex)]);
+      if (returnValue === undefined) throw new ChainError("Zincirden dönüş değeri gelmedi.", txHash);
+      const applied = scValToNative(returnValue);
+      if (typeof applied !== "boolean") throw new ChainError("Zincirden beklenmeyen veri biçimi geldi.", txHash);
+      return { txHash, applied };
     },
   };
 }

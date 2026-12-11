@@ -70,3 +70,39 @@ export async function lookupNumber(
     inFlight.delete(nonce);
   }
 }
+
+/**
+ * Etiket ekleme sonucu. Kategori ya da etiketleyen bilgisi DÖNMEZ.
+ * `already_labeled`: numara zaten kayıtlıydı; depozito zincirde iade edildi.
+ */
+export type TagResult = { status: "added" } | { status: "already_labeled"; refunded: true };
+
+const tagInFlight = new Set<string>();
+
+/**
+ * Etiket ekleme: etiketleyen depozitoyu önce emanete yatırır (`submit_label`),
+ * sunucu burada anahtarla kaydı yazar. Anahtar etiketleyenin eline hiç geçmez.
+ * Depozito emanette görünmeden HİÇBİR şey yazılmaz.
+ */
+export async function tagNumber(
+  deps: LookupDeps,
+  phoneInput: string,
+  nonceInput: string,
+): Promise<TagResult> {
+  const key = phoneKey(deps.hmacSecret, phoneInput);
+  if (!/^[0-9a-fA-F]{64}$/.test(nonceInput)) throw new InvalidNonceError();
+  const nonce = nonceInput.toLowerCase();
+
+  if (tagInFlight.has(nonce)) throw new PaymentAlreadyUsedError();
+  tagInFlight.add(nonce);
+  try {
+    const record = await deps.chain.getTag(nonce);
+    if (record === null) throw new PaymentNotFoundError();
+    if (record.status !== "Open") throw new PaymentAlreadyUsedError();
+
+    const { applied } = await deps.chain.settleLabel(nonce, key);
+    return applied ? { status: "added" } : { status: "already_labeled", refunded: true };
+  } finally {
+    tagInFlight.delete(nonce);
+  }
+}

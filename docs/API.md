@@ -16,6 +16,7 @@ Yerel geliştirme: `cd server && npm start` -> `http://127.0.0.1:8787`
 | GET | `/health` | `{ "ok": true }` |
 | GET | `/api/config` | Ağ, sözleşme adresi, RPC adresi, ağ parolası (gizli bilgi yok) |
 | POST | `/api/lookup` | Gövde: `{ "phone": "+90...", "nonce": "<64 hex>" }` |
+| POST | `/api/tag` | Gövde: `{ "phone": "+90...", "nonce": "<64 hex>" }` (depozito `submit_label` ile emanete yatırılmış olmalı) |
 
 ### `POST /api/lookup` yanıtları
 | Kod | Gövde | Anlamı |
@@ -27,6 +28,20 @@ Yerel geliştirme: `cd server && npm start` -> `http://127.0.0.1:8787`
 | 409 | `payment_already_used` | Ödeme zaten kullanılmış ya da şu an işleniyor |
 | 413 | `payload_too_large` | Gövde 1 KB'tan büyük |
 | 429 | `rate_limited` | Sınır aşıldı (lookup: dakikada 10, genel: dakikada 60, IP başına) |
+| 502 | `chain_error` | Zincir işlemi tamamlanamadı |
+
+### `POST /api/tag` yanıtları
+Önce cüzdanla sözleşmede `submit_label(tagger, nonce, category)` çağrılır (depozito emanete kilitlenir),
+sonra aynı nonce ile bu uç nokta çağrılır. Kategori gövdede YOKTUR: zincirdeki başvurudan okunur.
+
+| Kod | Gövde | Anlamı |
+|---|---|---|
+| 200 | `{ "status": "added" }` | Etiket yazıldı; depozito etiketin depozitosu oldu |
+| 200 | `{ "status": "already_labeled", "refunded": true }` | Numara zaten etiketliydi; depozito iade edildi |
+| 400 | `invalid_phone` / `invalid_nonce` / `invalid_request` | Girdi geçersiz (fazladan alan da reddedilir) |
+| 402 | `payment_not_found` | Bu nonce için depozito emanette yok |
+| 409 | `payment_already_used` | Başvuru zaten sonuçlanmış ya da şu an işleniyor |
+| 429 | `rate_limited` | Sınır: dakikada 5, IP başına |
 | 502 | `chain_error` | Zincir işlemi tamamlanamadı |
 
 ## Gizlilik
