@@ -1,45 +1,158 @@
 # PickOrNot
 
-> Know before you pick up.
+> **Know before you pick up.**
 
-Stellar/Soroban üzerinde sorgu başı mikro ödemeli spam ve dolandırıcı numara kaydı. Hackathon projesi, yalnızca Testnet.
+PickOrNot is a pay-per-lookup registry of spam and scam phone numbers, built on Stellar (Soroban smart contracts). Anyone can check an unknown number for a tiny fee. Anyone can report a scam or spam number and earn a share of every lookup. Bad reports are punished with money, not with moderation promises.
 
-## Klasörler
-| Klasör | İçerik |
+**Hackathon project. Testnet only, fake numbers only.**
+
+## The problem
+
+Scam and spam calls are everywhere, and the tools that fight them have trade-offs:
+
+- Caller-ID apps depend on crowdsourced data, often paid by subscription, and are frequently criticised for how they handle people's contact lists and personal data.
+- Reporting a scam number today earns nothing, so few people bother. Data stays thin.
+- Nothing stops someone from reporting a legitimate number out of spite or for profit.
+
+## The idea
+
+| Role | What they do | What they get |
+|---|---|---|
+| **Checker** | Pays **0.1 XLM** to look up a number | Sees `Scam` / `Spam` and the report date. **No record found? The fee is refunded.** |
+| **Tagger** | Locks a **5 XLM deposit** and reports a number | **80%** of every lookup fee for that number. Deposit returns after a 7-day challenge window. |
+| **Challenger** | Locks a **5 XLM deposit** and disputes a report they believe is wrong | If the referee agrees: deposit back plus half of the tagger's deposit. If not: deposit lost. |
+| **Platform** | Runs the server and referees disputes | 20% of every lookup fee, plus the rest of burned deposits. |
+
+Wrong reports cost the tagger their deposit. False challenges cost the challenger theirs. Honest reporting is the profitable strategy.
+
+## Privacy by design
+
+- **No phone number and no plain hash is ever written on chain.** The chain only stores `HMAC-SHA256(secret, "pickornot:v1:" + E.164 number)`. The secret lives only on the server, so nobody can rebuild a number from chain data or enumerate numbers on chain.
+- **No contact lists are collected**, and the app never reads the device address book.
+- **No individuals' names or identities are tagged.** Only categories (`Scam`, `Spam`) for numbers. There is no name lookup of private people.
+- **Result before payment is impossible.** The server verifies the escrowed payment on chain first, and a payment can never be reused.
+- Tagger addresses are never returned to people who look a number up.
+
+## How it works
+
+```
+ Browser (React + Freighter)          Server (Node + TypeScript)            Soroban contract
+ ───────────────────────────          ──────────────────────────           ──────────────────
+ 1. query(payer, nonce)      ───────────────────────────────────────────▶  fee held in escrow
+ 2. POST /api/lookup {phone, nonce} ─▶ checks escrow on chain
+                                       key = HMAC(secret, phone)
+                                       settle_query(nonce, key) ─────────▶  label found:  80% tagger / 20% platform
+                                                                            no label:     fee refunded
+ 3. ◀── { found, category } or { not_found, refunded }
+```
+
+The browser never learns the HMAC key, so the paywall cannot be bypassed by calling the contract directly. Reporting (`submit_label` → `/api/tag` → `settle_label`) and challenging (`submit_challenge` → `/api/challenge` → `settle_challenge`) use the same escrow-then-settle pattern: the user locks money first, the server then applies it using the key.
+
+Disputes are decided by the referee (a single admin account in v1) with a command-line tool that is deliberately **not** exposed over HTTP.
+
+## Repository layout
+
+| Folder | Contents |
 |---|---|
-| `contracts/` | Rust + soroban-sdk sözleşmesi |
-| `server/` | Node + TypeScript (HMAC, ödeme doğrulama) |
-| `web/` | React arayüzü |
-| `docs/` | Kurallar ve tasarım notları (`RULES.md`) |
+| `contracts/` | Rust + `soroban-sdk` smart contract and its tests |
+| `server/` | Node + TypeScript (Fastify): HMAC keys, payment verification, admin tools |
+| `web/` | React + Vite app with Freighter wallet support (light and dark themes) |
+| `docs/` | `RULES.md`, `PAYMENT_FLOW.md`, `TAGGING_FLOW.md`, `DISPUTES.md`, `API.md` |
 
-## Sözleşme: test
+## Run it locally
+
+**You need:** Node 22.12+, Rust with the `wasm32v1-none` target, the [Stellar CLI](https://developers.stellar.org/docs/tools/cli), and the [Freighter](https://www.freighter.app) browser wallet set to **Testnet** with a Friendbot-funded account.
+
+### 1. Contract
+
 ```bash
-cd contracts
-cargo test
+cd contracts/pickornot
+cargo test                 # unit tests
+stellar contract build     # writes contracts/target/wasm32v1-none/release/pickornot.wasm
 ```
 
-## Sözleşme: wasm derleme
+Deploy to Testnet from the repo root (use your own funded identity, here called `admin`):
+
 ```bash
-rustup target add wasm32v1-none
-cd contracts
-cargo build --release --target wasm32v1-none
+NEW_ID=$(stellar contract deploy \
+  --wasm contracts/target/wasm32v1-none/release/pickornot.wasm \
+  --source admin --network testnet)
+
+stellar contract invoke --id $NEW_ID --source admin --network testnet -- init \
+  --admin <ADMIN_ADDRESS> --token <XLM_SAC_ADDRESS> \
+  --deposit 50000000 --query_fee 1000000
 ```
 
-## Sunucu
+Amounts are in stroops (1 XLM = 10,000,000). For a live demo you can shorten the 7-day challenge window with `init_with_window ... --window_secs 120` instead of `init`. Use that for demos only.
+
+### 2. Server
+
 ```bash
 cd server
+cp ../.env.example .env    # then fill in CONTRACT_ID, HMAC_SECRET, ADMIN_SECRET_KEY
 npm install
 npm test
-npm start        # http://127.0.0.1:8787 (server/.env gerekir, .env.example'a bak)
+npm start                  # http://127.0.0.1:8787
 ```
 
-## Web arayüzü
-Önce sunucuyu başlat (yukarıda), sonra başka bir terminalde:
+`server/.env` holds secrets and is git-ignored. **Never commit it, and never paste its contents anywhere.** Generate the HMAC secret with:
+
+```bash
+node -e "console.log(require('crypto').randomBytes(32).toString('hex'))"
+```
+
+### 3. Web app
+
 ```bash
 cd web
 npm install
 npm test
-npm run dev      # http://localhost:5173 ; /api istekleri sunucuya yönlenir
+npm run dev                # http://localhost:5173, /api is proxied to the server
 ```
-Gerekenler: tarayıcıda [Freighter](https://www.freighter.app) cüzdanı, **Testnet** ağında ve
-Friendbot ile fonlanmış hesap. Açık/koyu tema alttaki düğmeyle değişir.
+
+### 4. Referee commands (admin only)
+
+```bash
+cd server
+npm run resolve -- "+905550001111" unfair   # report was wrong: removed, tagger deposit burned
+npm run resolve -- "+905550001111" fair     # report stands: challenger deposit goes to the platform
+```
+
+## Using the app
+
+1. **Check**: enter a number, confirm 0.1 XLM in Freighter, see the verdict.
+2. **Report**: pick `Scam` or `Spam`, lock 5 XLM.
+3. **Challenge**: dispute a report you know is wrong (not possible on your own report).
+4. **Earnings**: withdraw your 80% share, and release deposits whose challenge window has passed.
+
+## Smart contract surface
+
+| Function | Who | Purpose |
+|---|---|---|
+| `init`, `init_with_window` | admin | One-time setup (`init_with_window` is for demos) |
+| `query`, `settle_query` | payer, server | Escrow a lookup fee, then settle it with the key |
+| `submit_label`, `settle_label` | tagger, server | Escrow a deposit, then write the label |
+| `submit_challenge`, `settle_challenge` | challenger, server | Escrow a deposit, then mark the label as disputed |
+| `resolve` | admin | Referee decision on a dispute |
+| `claim`, `withdraw_platform` | tagger, admin | Withdraw earned fees |
+| `deposits`, `release_all` | tagger | See and release deposits after the challenge window |
+| `earnings`, `platform_earnings`, `get_*` | anyone | Read-only views |
+
+## Honest limitations (v1)
+
+- **The referee is a single admin account.** This is a central point of trust. A multi-referee or community-vote design is the natural next step.
+- **Testnet and fake numbers only.** Not audited, not for real funds.
+- One report per number. A removed number cannot be re-reported yet.
+- "Burned" deposits are not destroyed: half goes to the challenger, half to the platform.
+- If the server fails to answer after a payment is confirmed, the fee can be charged without a result being shown. This is documented in `docs/API.md`.
+- Whether a number is reported once or many times is public information on chain (as an HMAC key), and the lookup endpoint is rate limited. It is not a full defence against someone willing to pay to probe numbers.
+
+## Out of scope
+
+Native mobile app, incoming-call capture, own token, DAO governance, zero-knowledge proofs.
+
+## Security rules
+
+- Testnet only. Never put a mainnet key anywhere in this project.
+- Secrets (`HMAC_SECRET`, `ADMIN_SECRET_KEY`, `.env`, wallet recovery phrases) never go to GitHub or into chat.
+- Run `git status` before every commit and make sure `server/.env` is not listed.
