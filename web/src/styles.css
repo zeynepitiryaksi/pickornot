@@ -767,3 +767,43 @@ p {
   opacity: 0.5;
   cursor: not-allowed;
 }
+
+/* Deposits */
+.deposits {
+  margin-top: 16px;
+}
+.deposits-title {
+  font-size: 16px;
+  font-weight: 700;
+  margin: 0 0 12px;
+}
+.dep-rows {
+  margin: 0 0 12px;
+  display: grid;
+  gap: 8px;
+}
+.dep-rows > div {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 12px;
+  font-size: 15px;
+}
+.dep-rows dt {
+  color: var(--muted);
+}
+.dep-rows dd {
+  margin: 0;
+  font-weight: 700;
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+.deposits .helper {
+  margin: 0 0 12px;
+}
+.deposits .earn-ok {
+  margin: 0 0 12px;
+}
+.deposits .hint-error {
+  margin: 0 0 12px;
+}

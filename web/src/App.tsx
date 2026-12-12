@@ -15,6 +15,8 @@ import { lockDeposit as realLock, payIntoEscrow as realPay, type Category } from
 import { COUNTRIES, toE164, type Country } from "./lib/phone";
 import { freighter, WalletError, type Wallet } from "./lib/wallet";
 import { EarningsPanel } from "./components/EarningsPanel";
+import { DepositsPanel } from "./components/DepositsPanel";
+import { readDeposits as realReadDeposits, releaseDeposits as realRelease, type DepositSummary } from "./lib/deposits";
 import { ErrorCard } from "./components/ErrorCard";
 import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
@@ -35,6 +37,8 @@ export interface AppDeps {
   lock: (opts: EscrowArgs & { category: Category }) => Promise<void>;
   readEarnings: (opts: { config: PublicConfig; address: string }) => Promise<bigint>;
   claim: (opts: { config: PublicConfig; address: string; wallet: Wallet }) => Promise<bigint>;
+  readDeposits: (opts: { config: PublicConfig; address: string }) => Promise<DepositSummary>;
+  release: (opts: { config: PublicConfig; address: string; wallet: Wallet }) => Promise<bigint>;
   sleep: (ms: number) => Promise<void>;
 }
 
@@ -47,6 +51,8 @@ const defaultDeps: AppDeps = {
   lock: realLock,
   readEarnings: realRead,
   claim: realClaim,
+  readDeposits: realReadDeposits,
+  release: realRelease,
   sleep: (ms) => new Promise((r) => setTimeout(r, ms)),
 };
 
@@ -187,6 +193,15 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
     [deps],
   );
 
+  const readDep = useCallback(
+    (cfg: PublicConfig, addr: string) => deps.readDeposits({ config: cfg, address: addr }),
+    [deps],
+  );
+  const releaseDep = useCallback(
+    (cfg: PublicConfig, addr: string) => deps.release({ config: cfg, address: addr, wallet: deps.wallet }),
+    [deps],
+  );
+
   const start = async () => {
     if (!check.ok || !address || mode === "earnings") return;
     let cfg = config.current;
@@ -257,6 +272,7 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
               <h1 className="hero-title">{HERO[mode].title}</h1>
               <p className="hero-sub">{HERO[mode].sub}</p>
               {formMode === null ? (
+                <>
                 <EarningsPanel
                   address={address}
                   connecting={connecting}
@@ -265,6 +281,8 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
                   read={readBalance}
                   claim={claimBalance}
                 />
+                {address && <DepositsPanel address={address} getConfig={getConfig} read={readDep} release={releaseDep} />}
+                </>
               ) : (
               <LookupCard
                 mode={formMode}

@@ -3,12 +3,13 @@
 mod error;
 mod types;
 
-use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env};
+use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, Vec};
 
 pub use error::Error;
 pub use types::{
-    Category, ChallengeRecord, Config, DataKey, Label, LabelStatus, PhoneKey, QueryRecord,
-    QueryStatus, TagRecord, TagStatus, BPS_DENOMINATOR, CHALLENGE_WINDOW_SECS, TAGGER_SHARE_BPS,
+    Category, ChallengeRecord, Config, DataKey, DepositSummary, Label, LabelStatus, PhoneKey,
+    QueryRecord, QueryStatus, TagRecord, TagStatus, BPS_DENOMINATOR, CHALLENGE_WINDOW_SECS,
+    TAGGER_SHARE_BPS,
 };
 
 /// Testnet'te ~5 sn/ledger: günde yaklaşık 17_280 ledger.
@@ -29,6 +30,16 @@ fn credit(env: &Env, key: &DataKey, amount: i128) {
     let current: i128 = persistent.get(key).unwrap_or(0);
     persistent.set(key, &(current + amount));
     persistent.extend_ttl(key, TTL_THRESHOLD, TTL_EXTEND_TO);
+}
+
+/// Etiketleyenin etiket listesine `key` ekler (depozito iadesi için).
+fn index_label(env: &Env, tagger: &Address, key: &PhoneKey) {
+    let ikey = DataKey::TaggerLabels(tagger.clone());
+    let persistent = env.storage().persistent();
+    let mut keys: Vec<PhoneKey> = persistent.get(&ikey).unwrap_or(Vec::new(env));
+    keys.push_back(key.clone());
+    persistent.set(&ikey, &keys);
+    persistent.extend_ttl(&ikey, TTL_THRESHOLD, TTL_EXTEND_TO);
 }
 
 /// PickOrNot: sorgu başı mikro ödemeli spam/dolandırıcı numara kaydı.
@@ -88,7 +99,7 @@ impl PickOrNot {
         tagger.require_auth();
 
         let config = Self::config(env.clone())?;
-        let label_key = DataKey::Label(key);
+        let label_key = DataKey::Label(key.clone());
         let persistent = env.storage().persistent();
         if persistent.has(&label_key) {
             return Err(Error::AlreadyLabeled);
@@ -102,6 +113,7 @@ impl PickOrNot {
             &config.deposit,
         );
 
+        index_label(&env, &tagger, &key);
         persistent.set(
             &label_key,
             &Label {
@@ -174,7 +186,7 @@ impl PickOrNot {
             return Err(Error::TagAlreadySettled);
         }
 
-        let label_key = DataKey::Label(key);
+        let label_key = DataKey::Label(key.clone());
         if persistent.has(&label_key) {
             // Önce durum yazılır, sonra para hareketi.
             record.status = TagStatus::Refunded;
@@ -190,6 +202,7 @@ impl PickOrNot {
 
         record.status = TagStatus::Applied;
         persistent.set(&tkey, &record);
+        index_label(&env, &record.tagger, &key);
         persistent.set(
             &label_key,
             &Label {
@@ -443,6 +456,83 @@ impl PickOrNot {
             &amount,
         );
         Ok(amount)
+    }
+
+    /// Etiketleyenin depozito özeti: geri alınabilir, kilitli ve en yakın açılış zamanı.
+    /// Yalnızca Active etiketlerdeki depozito sayılır; itirazdaki (Challenged) kilitlidir.
+    pub fn deposits(env: Env, tagger: Address) -> DepositSummary {
+        let now = env.ledger().timestamp();
+        let persistent = env.storage().persistent();
+        let keys: Vec<PhoneKey> = persistent
+            .get(&DataKey::TaggerLabels(tagger))
+            .unwrap_or(Vec::new(&env));
+        let mut summary = DepositSummary {
+            releasable: 0,
+            locked: 0,
+            next_unlock: 0,
+        };
+        for key in keys.iter() {
+            let Some(label) = persistent.get::<_, Label>(&DataKey::Label(key)) else {
+                continue;
+            };
+            if label.deposit <= 0 {
+                continue;
+            }
+            match label.status {
+                LabelStatus::Active => {
+                    let unlock = label.created_at + CHALLENGE_WINDOW_SECS;
+                    if now >= unlock {
+                        summary.releasable += label.deposit;
+                    } else {
+                        summary.locked += label.deposit;
+                        if summary.next_unlock == 0 || unlock < summary.next_unlock {
+                            summary.next_unlock = unlock;
+                        }
+                    }
+                }
+                LabelStatus::Challenged => summary.locked += label.deposit,
+                _ => {}
+            }
+        }
+        summary
+    }
+
+    /// Süresi dolmuş, itirazsız tüm etiketlerin depozitosunu tek seferde geri öder.
+    /// Numara anahtarı gerekmez. Miktarı döndürür; iade edilecek bir şey yoksa hata.
+    pub fn release_all(env: Env, tagger: Address) -> Result<i128, Error> {
+        tagger.require_auth();
+        let config = Self::config(env.clone())?;
+        let now = env.ledger().timestamp();
+        let persistent = env.storage().persistent();
+        let keys: Vec<PhoneKey> = persistent
+            .get(&DataKey::TaggerLabels(tagger.clone()))
+            .unwrap_or(Vec::new(&env));
+
+        let mut total: i128 = 0;
+        for key in keys.iter() {
+            let label_key = DataKey::Label(key);
+            let Some(mut label) = persistent.get::<_, Label>(&label_key) else {
+                continue;
+            };
+            if label.status != LabelStatus::Active
+                || label.deposit <= 0
+                || now < label.created_at + CHALLENGE_WINDOW_SECS
+            {
+                continue;
+            }
+            total += label.deposit;
+            label.deposit = 0;
+            persistent.set(&label_key, &label);
+        }
+        if total <= 0 {
+            return Err(Error::DepositNotReleasable);
+        }
+        token::Client::new(&env, &config.token).transfer(
+            &env.current_contract_address(),
+            &tagger,
+            &total,
+        );
+        Ok(total)
     }
 
     pub fn get_challenge(env: Env, key: PhoneKey) -> Option<ChallengeRecord> {

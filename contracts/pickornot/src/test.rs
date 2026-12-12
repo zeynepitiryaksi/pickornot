@@ -974,3 +974,134 @@ fn label_from_submit_settle_earns_80_20_like_any_other() {
     assert_eq!(f.client.earnings(&f.tagger), 800_000);
     assert_eq!(f.client.platform_earnings(), 200_000);
 }
+
+// ---------------------------------------------------------------------
+// deposits + release_all (anahtarsız toplu iade)
+// ---------------------------------------------------------------------
+
+#[test]
+fn deposits_empty_for_unknown_tagger() {
+    let f = funded();
+    let s = f.client.deposits(&f.challenger);
+    assert_eq!((s.releasable, s.locked, s.next_unlock), (0, 0, 0));
+}
+
+#[test]
+fn deposits_indexes_add_label_and_settle_label() {
+    let f = funded();
+    f.env.ledger().set_timestamp(1_000);
+    labeled(&f, 1);
+    let n = nonce(&f.env, 30);
+    f.client.submit_label(&f.tagger, &n, &Category::Spam);
+    assert!(f.client.settle_label(&n, &key(&f.env, 2)));
+
+    let s = f.client.deposits(&f.tagger);
+    assert_eq!(s.locked, DEPOSIT * 2);
+    assert_eq!(s.releasable, 0);
+    assert_eq!(s.next_unlock, 1_000 + CHALLENGE_WINDOW_SECS);
+}
+
+#[test]
+fn deposits_refunded_settle_is_not_indexed() {
+    let f = funded();
+    labeled(&f, 1);
+    let n = nonce(&f.env, 31);
+    f.client.submit_label(&f.tagger, &n, &Category::Spam);
+    assert!(!f.client.settle_label(&n, &key(&f.env, 1))); // zaten etiketli -> iade
+
+    assert_eq!(f.client.deposits(&f.tagger).locked, DEPOSIT);
+}
+
+#[test]
+fn deposits_becomes_releasable_after_window() {
+    let f = funded();
+    labeled(&f, 1);
+    f.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS - 1);
+    assert_eq!(f.client.deposits(&f.tagger).releasable, 0);
+
+    f.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
+    let s = f.client.deposits(&f.tagger);
+    assert_eq!((s.releasable, s.locked, s.next_unlock), (DEPOSIT, 0, 0));
+}
+
+#[test]
+fn deposits_counts_challenged_as_locked() {
+    let f = funded();
+    let k = labeled(&f, 1);
+    f.client.challenge(&f.challenger, &k);
+    f.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS + 5);
+
+    let s = f.client.deposits(&f.tagger);
+    assert_eq!((s.releasable, s.locked), (0, DEPOSIT));
+}
+
+#[test]
+fn release_all_pays_only_eligible_labels_once() {
+    let f = funded();
+    f.env.ledger().set_timestamp(0);
+    labeled(&f, 1);
+    f.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS - 10);
+    labeled(&f, 2); // henüz süresi dolmadı
+    f.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
+    let before = f.token.balance(&f.tagger);
+
+    let paid = f.client.release_all(&f.tagger);
+    assert_eq!(f.env.auths()[0].0, f.tagger);
+
+    assert_eq!(paid, DEPOSIT);
+    assert_eq!(f.token.balance(&f.tagger), before + DEPOSIT);
+    assert_eq!(f.client.get_label(&key(&f.env, 1)).unwrap().deposit, 0);
+    assert_eq!(
+        f.client.get_label(&key(&f.env, 2)).unwrap().deposit,
+        DEPOSIT
+    );
+
+    let res = f.client.try_release_all(&f.tagger);
+    assert_eq!(res, Err(Ok(Error::DepositNotReleasable)));
+}
+
+#[test]
+fn release_all_sums_multiple_labels_in_one_transfer() {
+    let f = funded();
+    labeled(&f, 1);
+    labeled(&f, 2);
+    f.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
+
+    assert_eq!(f.client.release_all(&f.tagger), DEPOSIT * 2);
+    assert_eq!(f.token.balance(&f.client.address), 0);
+}
+
+#[test]
+fn release_all_skips_challenged_and_removed() {
+    let f = funded();
+    let k1 = labeled(&f, 1);
+    let k2 = labeled(&f, 2);
+    f.client.challenge(&f.challenger, &k1);
+    f.client.challenge(&f.challenger, &k2);
+    f.client.resolve(&k2, &true); // haksız -> depozito yandı
+    f.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS + 1);
+
+    let res = f.client.try_release_all(&f.tagger);
+    assert_eq!(res, Err(Ok(Error::DepositNotReleasable)));
+}
+
+#[test]
+fn release_all_with_nothing_fails() {
+    let f = funded();
+    let res = f.client.try_release_all(&f.tagger);
+    assert_eq!(res, Err(Ok(Error::DepositNotReleasable)));
+}
+
+#[test]
+fn release_all_does_not_touch_other_taggers_labels() {
+    let f = funded();
+    labeled(&f, 1);
+    f.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
+
+    let res = f.client.try_release_all(&f.challenger);
+    assert_eq!(res, Err(Ok(Error::DepositNotReleasable)));
+    assert_eq!(
+        f.client.get_label(&key(&f.env, 1)).unwrap().deposit,
+        DEPOSIT
+    );
+}

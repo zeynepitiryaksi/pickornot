@@ -17,3 +17,17 @@
 - Kaldırılan (`Removed`) bir numara v1'de tekrar etiketlenemez.
 - Depozito iade edildikten sonra etiket aktif kalır ama artık depozito yoktur.
 - Hakem tek yönetici hesabıdır; merkezi bir güven noktasıdır.
+
+## Depozito iadesi (anahtarsız)
+
+`release_deposit(key)` numara anahtarını (HMAC) ister; bu anahtar tarayıcıya verilemez.
+Bu yüzden sözleşme her etiketleyenin etiket anahtarlarını kendi içinde tutar
+(`TaggerLabels(adres)`; hem `add_label` hem `settle_label` ekler) ve iki fonksiyon sunar:
+
+- `deposits(tagger)` → `{ releasable, locked, next_unlock }` (herkese açık okuma).
+  Active ve 7 günlük itiraz süresi dolmuş: `releasable`. Süresi dolmamış veya itirazdaki: `locked`.
+- `release_all(tagger)` → tagger imzalar; süresi dolmuş, itirazsız tüm depozitolar tek transferle iade edilir.
+  İade edilecek bir şey yoksa `DepositNotReleasable (#14)`.
+
+Itirazdaki ve haksız bulunup yakılan (Removed) etiketlerin depozitosu iade edilmez.
+Web: Earnings sekmesindeki "Your deposits" kartı.

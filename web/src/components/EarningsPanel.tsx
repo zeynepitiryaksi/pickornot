@@ -120,7 +120,7 @@ export function EarningsPanel({ address, connecting, onConnect, getConfig, read,
       </button>
       <p className="helper">Every lookup of a number you reported adds 80% of the fee here.</p>
       <p className="helper helper-note">
-        Your 5 XLM deposits are separate: they stay locked while the report stands.{" "}
+        Your 5 XLM deposits are separate: see below.{" "}
         <button type="button" className="link-btn" onClick={() => void refresh()} disabled={claiming}>
           Refresh
         </button>

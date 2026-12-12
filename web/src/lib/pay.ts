@@ -4,7 +4,7 @@ import type { Wallet } from "./wallet";
 
 export class PaymentError extends Error {
   constructor(
-    public kind: "insufficient_funds" | "no_account" | "nothing_to_claim" | "failed",
+    public kind: "insufficient_funds" | "no_account" | "nothing_to_claim" | "nothing_to_release" | "failed",
     message: string,
   ) {
     super(message);
@@ -98,6 +98,10 @@ export async function invokeWithWallet(opts: {
     // NothingToClaim (#8)
     if (/Error\(Contract, #8\)/.test(msg)) {
       throw new PaymentError("nothing_to_claim", "There is nothing to withdraw yet.");
+    }
+    // DepositNotReleasable (#14)
+    if (/Error\(Contract, #14\)/.test(msg)) {
+      throw new PaymentError("nothing_to_release", "There is no deposit to release yet.");
     }
     // İşlem simülasyonu, bakiye yetmediğinde token transferinde hata verir.
     if (/balance|insufficient|underfunded/i.test(msg)) {

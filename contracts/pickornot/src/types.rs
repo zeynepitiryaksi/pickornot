@@ -132,4 +132,19 @@ pub enum DataKey {
     Challenge(PhoneKey),
     /// Etiket başvurusu, etiketleyenin seçtiği 32 baytlık nonce ile (persistent).
     Tag(BytesN<32>),
+    /// Etiketleyenin yazılmış etiket anahtarları (persistent, Vec<PhoneKey>).
+    /// Depozito iadesini anahtarı tarayıcıya vermeden yapabilmek için tutulur.
+    TaggerLabels(Address),
+}
+
+/// Etiketleyenin depozito özeti (`deposits` döndürür). Tutarlar stroop cinsindendir.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct DepositSummary {
+    /// Şimdi geri alınabilir toplam.
+    pub releasable: i128,
+    /// İtiraz süresi dolmadığı için veya itirazda olduğu için kilitli toplam.
+    pub locked: i128,
+    /// Kilitlilerden en erken açılacak zaman (unix sn); yoksa 0.
+    pub next_unlock: u64,
 }

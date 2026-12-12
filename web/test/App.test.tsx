@@ -19,6 +19,8 @@ function makeDeps(over: Partial<AppDeps> = {}): AppDeps {
     lock: vi.fn(async () => undefined),
     readEarnings: vi.fn(async () => 800_000n),
     claim: vi.fn(async () => 800_000n),
+    readDeposits: vi.fn(async () => ({ releasable: 50_000_000n, locked: 100_000_000n, nextUnlock: 1_800_000_000 })),
+    release: vi.fn(async () => 50_000_000n),
     sleep: vi.fn(async () => undefined),
     ...over,
   };
@@ -365,6 +367,60 @@ describe("App", () => {
       await openEarnings(user);
       await user.click(await screen.findByRole("button", { name: "Try again" }));
       expect(await screen.findByRole("button", { name: "Withdraw 0.08 XLM" })).toBeInTheDocument();
+    });
+  });
+
+  describe("deposits", () => {
+    async function openDeposits(deps: AppDeps) {
+      const user = userEvent.setup();
+      render(<App deps={deps} />);
+      await user.click(screen.getByRole("button", { name: "Connect wallet" }));
+      await screen.findByText("GBDE…IYRB");
+      await user.click(screen.getByRole("tab", { name: "Earnings" }));
+      return user;
+    }
+
+    it("shows ready and locked amounts with the next unlock date", async () => {
+      await openDeposits(makeDeps());
+      expect(await screen.findByText("5 XLM")).toBeInTheDocument();
+      expect(screen.getByText("10 XLM")).toBeInTheDocument();
+      expect(screen.getByText(/unlocks on Jan 15, 2027/)).toBeInTheDocument();
+    });
+
+    it("releases the deposits and refreshes", async () => {
+      const deps = makeDeps();
+      vi.mocked(deps.readDeposits)
+        .mockResolvedValueOnce({ releasable: 50_000_000n, locked: 0n, nextUnlock: 0 })
+        .mockResolvedValue({ releasable: 0n, locked: 0n, nextUnlock: 0 });
+      const user = await openDeposits(deps);
+      await user.click(await screen.findByRole("button", { name: "Release 5 XLM" }));
+      expect(await screen.findByText("Released 5 XLM to your wallet.")).toBeInTheDocument();
+      expect(vi.mocked(deps.release).mock.calls[0][0]).toMatchObject({ address: ADDRESS });
+      expect(await screen.findByText(/no deposits yet/)).toBeInTheDocument();
+    });
+
+    it("disables release while everything is still locked", async () => {
+      const deps = makeDeps({ readDeposits: vi.fn(async () => ({ releasable: 0n, locked: 50_000_000n, nextUnlock: 1_800_000_000 })) });
+      await openDeposits(deps);
+      expect(await screen.findByRole("button", { name: "Nothing to release yet" })).toBeDisabled();
+      expect(deps.release).not.toHaveBeenCalled();
+    });
+
+    it("explains a declined release", async () => {
+      const deps = makeDeps({ release: vi.fn().mockRejectedValue(new WalletError("rejected", "no")) });
+      const user = await openDeposits(deps);
+      await user.click(await screen.findByRole("button", { name: "Release 5 XLM" }));
+      expect(await screen.findByText(/Nothing was released/)).toBeInTheDocument();
+    });
+
+    it("offers a retry when deposits cannot be read", async () => {
+      const readDeposits = vi
+        .fn()
+        .mockRejectedValueOnce(new PaymentError("failed", "x"))
+        .mockResolvedValueOnce({ releasable: 50_000_000n, locked: 0n, nextUnlock: 0 });
+      const user = await openDeposits(makeDeps({ readDeposits }));
+      await user.click(await screen.findByRole("button", { name: "Try again" }));
+      expect(await screen.findByRole("button", { name: "Release 5 XLM" })).toBeInTheDocument();
     });
   });
 });
