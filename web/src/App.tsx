@@ -4,6 +4,8 @@ import {
   fetchConfig as realFetchConfig,
   lookup as realLookup,
   tag as realTag,
+  challenge as realChallenge,
+  type ChallengeResult,
   type LookupResult,
   type PublicConfig,
   type TagResult,
@@ -11,7 +13,7 @@ import {
 import { describeError, runSession, type Session, type UiError } from "./lib/flow";
 import { randomNonceHex } from "./lib/nonce";
 import { claimEarnings as realClaim, readEarnings as realRead } from "./lib/earnings";
-import { lockDeposit as realLock, payIntoEscrow as realPay, type Category } from "./lib/pay";
+import { lockChallenge as realLockChallenge, lockDeposit as realLock, payIntoEscrow as realPay, type Category } from "./lib/pay";
 import { COUNTRIES, toE164, type Country } from "./lib/phone";
 import { freighter, WalletError, type Wallet } from "./lib/wallet";
 import { EarningsPanel } from "./components/EarningsPanel";
@@ -22,6 +24,7 @@ import { Footer } from "./components/Footer";
 import { Header } from "./components/Header";
 import { LookupCard, type Progress } from "./components/LookupCard";
 import { ReportResultCard } from "./components/ReportResultCard";
+import { ChallengeResultCard } from "./components/ChallengeResultCard";
 import { ResultCard } from "./components/ResultCard";
 import { Steps } from "./components/Steps";
 import { Tabs, type Mode } from "./components/Tabs";
@@ -33,6 +36,8 @@ export interface AppDeps {
   fetchConfig: () => Promise<PublicConfig>;
   lookup: (phone: string, nonce: string) => Promise<LookupResult>;
   tag: (phone: string, nonce: string) => Promise<TagResult>;
+  challenge: (phone: string, nonce: string) => Promise<ChallengeResult>;
+  lockChallenge: (opts: EscrowArgs) => Promise<void>;
   pay: (opts: EscrowArgs) => Promise<void>;
   lock: (opts: EscrowArgs & { category: Category }) => Promise<void>;
   readEarnings: (opts: { config: PublicConfig; address: string }) => Promise<bigint>;
@@ -47,6 +52,8 @@ const defaultDeps: AppDeps = {
   fetchConfig: () => realFetchConfig(),
   lookup: (phone, nonce) => realLookup(phone, nonce),
   tag: (phone, nonce) => realTag(phone, nonce),
+  challenge: (phone, nonce) => realChallenge(phone, nonce),
+  lockChallenge: realLockChallenge,
   pay: realPay,
   lock: realLock,
   readEarnings: realRead,
@@ -61,6 +68,7 @@ type View =
   | { name: "progress"; step: Exclude<Progress, null> }
   | { name: "result"; phone: string; result: LookupResult }
   | { name: "reported"; phone: string; category: Category; result: TagResult }
+  | { name: "challenged"; phone: string; result: ChallengeResult }
   | { name: "error"; error: UiError };
 
 type Theme = "light" | "dark";
@@ -86,6 +94,10 @@ const HERO: Record<Mode, { title: string; sub: string }> = {
   report: {
     title: "Report a number. Earn from it.",
     sub: "Lock a small deposit. You earn 80% every time someone looks the number up.",
+  },
+  challenge: {
+    title: "Think a report is wrong?",
+    sub: "Lock a deposit and challenge it. If the referee agrees, you win half of the reporter's deposit.",
   },
   earnings: {
     title: "Your earnings.",
@@ -159,6 +171,17 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
             { onPaid },
           );
           setView({ name: "result", phone: s.phone, result });
+        } else if (m === "challenge") {
+          const result = await runSession<ChallengeResult>(
+            {
+              pay: (nonce) => deps.lockChallenge({ config: cfg, address: payer, nonceHex: nonce, wallet: deps.wallet }),
+              submit: deps.challenge,
+              sleep: deps.sleep,
+            },
+            s,
+            { onPaid },
+          );
+          setView({ name: "challenged", phone: s.phone, result });
         } else {
           const result = await runSession<TagResult>(
             {
@@ -172,7 +195,7 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
           setView({ name: "reported", phone: s.phone, category: cat, result });
         }
       } catch (e) {
-        setView({ name: "error", error: describeError(e, m === "check" ? "lookup" : "tag") });
+        setView({ name: "error", error: describeError(e, m === "check" ? "lookup" : m === "challenge" ? "challenge" : "tag") });
       }
     },
     [deps],
@@ -209,7 +232,7 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
       try {
         cfg = config.current = await deps.fetchConfig();
       } catch {
-        setView({ name: "error", error: describeError(new ApiError("network", "unreachable"), mode === "check" ? "lookup" : "tag") });
+        setView({ name: "error", error: describeError(new ApiError("network", "unreachable"), mode === "check" ? "lookup" : mode === "challenge" ? "challenge" : "tag") });
         return;
       }
     }
@@ -307,6 +330,7 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
           {view.name === "reported" && (
             <ReportResultCard phone={view.phone} category={view.category} result={view.result} onReset={reset} />
           )}
+          {view.name === "challenged" && <ChallengeResultCard phone={view.phone} result={view.result} onReset={reset} />}
           {view.name === "error" && <ErrorCard error={view.error} onAction={() => onErrorAction(view.error.action)} />}
         </div>
       </main>

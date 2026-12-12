@@ -55,3 +55,10 @@ Sunucu `settle_query` işlemini ağa gönderdikten sonra yanıt beklerken zaman 
 olursa (`502`), işlem aslında sonuçlanmış olabilir: ücret düşer ama kullanıcı sonucu
 göremez, aynı nonce ile tekrar denemek `409` verir. Sonraki adımda, işlem hash'inden
 sonucun kurtarılması eklenecek.
+
+## POST /api/challenge
+Gövde: `{ "phone": "+905550001111", "nonce": "<64 hex>" }` (itiraz teminatı `submit_challenge` ile önceden kilitlenmiş olmalı).
+- 200 `{ "status": "challenged" }`: etiket itirazda; teminat hakem kararını bekliyor.
+- 200 `{ "status": "not_challengeable", "refunded": true }`: geçerli itiraz yok; teminat iade edildi.
+- 402 `payment_not_found`, 409 `payment_already_used`, 400 geçersiz girdi, 429 hız sınırı, 502 `chain_error`.
+Hakem kararı (`resolve`) HTTP'de YOK; yalnızca `npm run resolve` script'i.

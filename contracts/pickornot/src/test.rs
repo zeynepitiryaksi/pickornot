@@ -49,6 +49,7 @@ fn init_stores_admin_and_config() {
             token: s.token.clone(),
             deposit: DEPOSIT,
             query_fee: FEE,
+            challenge_window_secs: CHALLENGE_WINDOW_SECS,
         }
     );
 }
@@ -1104,4 +1105,156 @@ fn release_all_does_not_touch_other_taggers_labels() {
         f.client.get_label(&key(&f.env, 1)).unwrap().deposit,
         DEPOSIT
     );
+}
+
+// ---------------------------------------------------------------------
+// submit_challenge (emanet) + settle_challenge (itiraz ya da iade)
+// ---------------------------------------------------------------------
+
+#[test]
+fn submit_challenge_escrows_deposit_and_touches_no_label() {
+    let f = funded();
+    let k = labeled(&f, 1);
+    let n = nonce(&f.env, 40);
+    let before = f.token.balance(&f.challenger);
+
+    f.client.submit_challenge(&f.challenger, &n);
+
+    assert_eq!(f.token.balance(&f.challenger), before - DEPOSIT);
+    assert_eq!(f.client.get_label(&k).unwrap().status, LabelStatus::Active);
+    assert_eq!(
+        f.client.get_challenge_submission(&n),
+        Some(ChallengeSubmission {
+            challenger: f.challenger.clone(),
+            deposit: DEPOSIT,
+            status: TagStatus::Open,
+        })
+    );
+}
+
+#[test]
+fn submit_challenge_rejects_reused_nonce() {
+    let f = funded();
+    let n = nonce(&f.env, 40);
+    f.client.submit_challenge(&f.challenger, &n);
+    let res = f.client.try_submit_challenge(&f.challenger, &n);
+    assert_eq!(res, Err(Ok(Error::NonceUsed)));
+}
+
+#[test]
+fn settle_challenge_marks_label_challenged_and_resolve_still_works() {
+    let f = funded();
+    let k = labeled(&f, 1);
+    let n = nonce(&f.env, 40);
+    f.client.submit_challenge(&f.challenger, &n);
+
+    assert!(f.client.settle_challenge(&n, &k));
+    assert_eq!(
+        f.client.get_label(&k).unwrap().status,
+        LabelStatus::Challenged
+    );
+    assert_eq!(f.client.get_challenge(&k).unwrap().challenger, f.challenger);
+
+    f.client.resolve(&k, &true);
+    assert_eq!(f.client.get_label(&k).unwrap().status, LabelStatus::Removed);
+    // itiraz eden: teminat + etiketleyen depozitosunun yarısı
+    assert_eq!(f.client.earnings(&f.challenger), DEPOSIT + DEPOSIT / 2);
+}
+
+#[test]
+fn settle_challenge_refunds_when_label_missing() {
+    let f = funded();
+    let n = nonce(&f.env, 40);
+    let before = f.token.balance(&f.challenger);
+    f.client.submit_challenge(&f.challenger, &n);
+
+    assert!(!f.client.settle_challenge(&n, &key(&f.env, 9)));
+    assert_eq!(f.token.balance(&f.challenger), before);
+    assert_eq!(
+        f.client.get_challenge_submission(&n).unwrap().status,
+        TagStatus::Refunded
+    );
+}
+
+#[test]
+fn settle_challenge_refunds_on_own_label() {
+    let f = funded();
+    let k = labeled(&f, 1);
+    let n = nonce(&f.env, 41);
+    f.client.submit_challenge(&f.tagger, &n);
+    let before = f.token.balance(&f.tagger);
+
+    assert!(!f.client.settle_challenge(&n, &k));
+    assert_eq!(f.token.balance(&f.tagger), before + DEPOSIT);
+    assert_eq!(f.client.get_label(&k).unwrap().status, LabelStatus::Active);
+}
+
+#[test]
+fn settle_challenge_refunds_after_window_or_when_already_challenged() {
+    let f = funded();
+    let k = labeled(&f, 1);
+    let n1 = nonce(&f.env, 42);
+    f.client.submit_challenge(&f.challenger, &n1);
+    assert!(f.client.settle_challenge(&n1, &k));
+
+    // ikinci itiraz: etiket zaten Challenged -> iade
+    let n2 = nonce(&f.env, 43);
+    f.client.submit_challenge(&f.challenger, &n2);
+    assert!(!f.client.settle_challenge(&n2, &k));
+
+    // süre dolmuş etiket -> iade
+    let k2 = labeled(&f, 2);
+    f.env.ledger().set_timestamp(CHALLENGE_WINDOW_SECS);
+    let n3 = nonce(&f.env, 44);
+    f.client.submit_challenge(&f.challenger, &n3);
+    assert!(!f.client.settle_challenge(&n3, &k2));
+}
+
+#[test]
+fn settle_challenge_requires_admin_and_is_single_use() {
+    let f = funded();
+    let k = labeled(&f, 1);
+    let n = nonce(&f.env, 40);
+    f.client.submit_challenge(&f.challenger, &n);
+    f.client.settle_challenge(&n, &k);
+    assert_eq!(f.env.auths()[0].0, f.client.admin());
+
+    let res = f.client.try_settle_challenge(&n, &k);
+    assert_eq!(res, Err(Ok(Error::TagAlreadySettled)));
+    let res = f.client.try_settle_challenge(&nonce(&f.env, 99), &k);
+    assert_eq!(res, Err(Ok(Error::TagNotFound)));
+}
+
+#[test]
+fn custom_window_shortens_challenge_and_release() {
+    let env = Env::default();
+    env.mock_all_auths();
+    let admin = Address::generate(&env);
+    let tagger = Address::generate(&env);
+    let sac = env.register_stellar_asset_contract_v2(Address::generate(&env));
+    token::StellarAssetClient::new(&env, &sac.address()).mint(&tagger, &(DEPOSIT * 2));
+    let client = PickOrNotClient::new(&env, &env.register(PickOrNot, ()));
+    client.init_with_window(&admin, &sac.address(), &DEPOSIT, &FEE, &120);
+    assert_eq!(client.config().challenge_window_secs, 120);
+
+    let k = key(&env, 1);
+    client.add_label(&tagger, &k, &Category::Scam);
+    env.ledger().set_timestamp(119);
+    assert_eq!(
+        client.try_release_deposit(&k),
+        Err(Ok(Error::ChallengeWindowOpen))
+    );
+    assert_eq!(client.deposits(&tagger).locked, DEPOSIT);
+    env.ledger().set_timestamp(120);
+    assert_eq!(client.deposits(&tagger).releasable, DEPOSIT);
+    assert_eq!(client.release_all(&tagger), DEPOSIT);
+}
+
+#[test]
+fn init_with_zero_window_fails() {
+    let s = setup();
+    let res = s
+        .client
+        .try_init_with_window(&s.admin, &s.token, &DEPOSIT, &FEE, &0);
+    assert_eq!(res, Err(Ok(Error::InvalidConfig)));
 }

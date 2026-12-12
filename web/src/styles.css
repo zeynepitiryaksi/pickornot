@@ -807,3 +807,10 @@ p {
 .deposits .hint-error {
   margin: 0 0 12px;
 }
+
+@media (max-width: 420px) {
+  .tab {
+    padding: 8px 10px;
+    font-size: 13px;
+  }
+}

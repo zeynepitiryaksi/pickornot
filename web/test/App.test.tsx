@@ -15,6 +15,8 @@ function makeDeps(over: Partial<AppDeps> = {}): AppDeps {
     fetchConfig: vi.fn(async () => config),
     lookup: vi.fn(async () => ({ status: "found", category: "Scam", labeledAt: Date.UTC(2026, 11, 8, 12) / 1000 }) as const),
     tag: vi.fn(async () => ({ status: "added" }) as const),
+    challenge: vi.fn(async () => ({ status: "challenged" }) as const),
+    lockChallenge: vi.fn(async () => undefined),
     pay: vi.fn(async () => undefined),
     lock: vi.fn(async () => undefined),
     readEarnings: vi.fn(async () => 800_000n),
@@ -421,6 +423,61 @@ describe("App", () => {
       const user = await openDeposits(makeDeps({ readDeposits }));
       await user.click(await screen.findByRole("button", { name: "Try again" }));
       expect(await screen.findByRole("button", { name: "Release 5 XLM" })).toBeInTheDocument();
+    });
+  });
+
+  describe("challenge", () => {
+    async function openChallenge(deps: AppDeps) {
+      const user = userEvent.setup();
+      render(<App deps={deps} />);
+      await user.click(screen.getByRole("button", { name: "Connect wallet" }));
+      await screen.findByText("GBDE…IYRB");
+      await user.click(screen.getByRole("tab", { name: "Challenge" }));
+      await user.type(screen.getByLabelText("Phone number"), "555 000 11 11");
+      return user;
+    }
+
+    it("locks a deposit, files the challenge and shows the result", async () => {
+      const deps = makeDeps();
+      const user = await openChallenge(deps);
+      await user.click(screen.getByRole("button", { name: "Challenge report" }));
+
+      expect(await screen.findByText("Challenge filed")).toBeInTheDocument();
+      expect(screen.getByText("+90 555 000 11 11")).toBeInTheDocument();
+      expect(deps.lockChallenge).toHaveBeenCalledTimes(1);
+      expect(vi.mocked(deps.challenge).mock.calls[0][0]).toBe("+905550001111");
+      expect(deps.pay).not.toHaveBeenCalled();
+      expect(deps.lock).not.toHaveBeenCalled();
+    });
+
+    it("explains a refunded challenge", async () => {
+      const deps = makeDeps({ challenge: vi.fn(async () => ({ status: "not_challengeable", refunded: true }) as const) });
+      const user = await openChallenge(deps);
+      await user.click(screen.getByRole("button", { name: "Challenge report" }));
+      expect(await screen.findByText("Can't challenge this one")).toBeInTheDocument();
+      expect(screen.getByText("Refunded: 5 XLM")).toBeInTheDocument();
+    });
+
+    it("says nothing was locked when the wallet request is declined", async () => {
+      const deps = makeDeps({ lockChallenge: vi.fn().mockRejectedValue(new WalletError("rejected", "no")) });
+      const user = await openChallenge(deps);
+      await user.click(screen.getByRole("button", { name: "Challenge report" }));
+      expect(await screen.findByText("Deposit cancelled")).toBeInTheDocument();
+      expect(deps.challenge).not.toHaveBeenCalled();
+    });
+
+    it("retries with the same nonce without locking twice", async () => {
+      const challenge = vi
+        .fn()
+        .mockRejectedValueOnce(new ApiError("chain_error", "x"))
+        .mockResolvedValueOnce({ status: "challenged" });
+      const deps = makeDeps({ challenge });
+      const user = await openChallenge(deps);
+      await user.click(screen.getByRole("button", { name: "Challenge report" }));
+      await user.click(await screen.findByRole("button", { name: "Try again" }));
+      expect(await screen.findByText("Challenge filed")).toBeInTheDocument();
+      expect(deps.lockChallenge).toHaveBeenCalledTimes(1);
+      expect(challenge.mock.calls[0][1]).toBe(challenge.mock.calls[1][1]);
     });
   });
 });

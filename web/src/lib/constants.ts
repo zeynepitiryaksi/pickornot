@@ -9,3 +9,6 @@ export const DEPOSIT_XLM = "5";
 
 /** Sunucu adresi. Boşsa aynı kökene gider (geliştirmede Vite /api'yi yönlendirir). */
 export const API_BASE: string = import.meta.env.VITE_API_URL ?? "";
+
+/** İtiraz teminatı (XLM). Etiket depozitosuyla aynıdır. */
+export const CHALLENGE_DEPOSIT_XLM = DEPOSIT_XLM;

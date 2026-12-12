@@ -1,7 +1,7 @@
 // @vitest-environment node
 import { Account, Keypair, rpc, StrKey, Networks, TransactionBuilder, Contract, BASE_FEE } from "@stellar/stellar-sdk";
 import { describe, expect, it, vi } from "vitest";
-import { lockDeposit, payIntoEscrow, PaymentError } from "../src/lib/pay";
+import { lockChallenge, lockDeposit, payIntoEscrow, PaymentError } from "../src/lib/pay";
 import type { Wallet } from "../src/lib/wallet";
 
 const address = Keypair.random().publicKey();
@@ -122,5 +122,20 @@ describe("lockDeposit", () => {
     const w = wallet();
     await expect(lockDeposit({ config, address, nonceHex, wallet: w, server, category: "Scam" })).resolves.toBeUndefined();
     expect(w.sign).not.toHaveBeenCalled();
+  });
+});
+
+describe("lockChallenge", () => {
+  it("calls submit_challenge(challenger, nonce) with no phone number", async () => {
+    const server = fakeServer();
+    const w = wallet();
+    await lockChallenge({ config, address, nonceHex, wallet: w, server });
+
+    const tx = TransactionBuilder.fromXDR(w.sign.mock.calls[0][0], Networks.TESTNET) as unknown as {
+      operations: { func: { invokeContract: { functionName: string | Uint8Array; args: unknown[] } } }[];
+    };
+    const call = tx.operations[0].func.invokeContract;
+    expect(String(call.functionName)).toBe("submit_challenge");
+    expect(call.args).toHaveLength(2);
   });
 });

@@ -10,6 +10,7 @@ import {
   PaymentNotFoundError,
   lookupNumber,
   tagNumber,
+  challengeNumber,
 } from "./service.js";
 
 export interface PublicConfig {
@@ -137,6 +138,18 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     async (req) => {
       const { phone, nonce } = req.body as { phone: string; nonce: string };
       return tagNumber({ chain: opts.chain, hmacSecret: opts.hmacSecret }, phone, nonce);
+    },
+  );
+
+  app.post(
+    "/api/challenge",
+    {
+      schema: { body: phoneNonceBodySchema },
+      config: { rateLimit: { max: opts.limits?.tag ?? 5, timeWindow: "1 minute" } },
+    },
+    async (req) => {
+      const { phone, nonce } = req.body as { phone: string; nonce: string };
+      return challengeNumber({ chain: opts.chain, hmacSecret: opts.hmacSecret }, phone, nonce);
     },
   );
 

@@ -31,3 +31,20 @@ Bu yüzden sözleşme her etiketleyenin etiket anahtarlarını kendi içinde tut
 
 Itirazdaki ve haksız bulunup yakılan (Removed) etiketlerin depozitosu iade edilmez.
 Web: Earnings sekmesindeki "Your deposits" kartı.
+
+## İtiraz akışı (anahtarsız)
+
+`challenge(challenger, key)` de anahtar ister. Tarayıcıdan şu yol kullanılır (etiket eklemeyle aynı model):
+
+1. İtiraz eden `submit_challenge(challenger, nonce)` çağırır: teminat (depozito kadar) emanete kilitlenir. Numara yok.
+2. Web `POST /api/challenge {phone, nonce}` gönderir. Sunucu teminatı zincirden doğrular, HMAC anahtarını üretir, admin olarak `settle_challenge(nonce, key)` çağırır:
+   - Etiket aktif, itiraz eden etiketleyen değil, süre dolmamış: etiket `Challenged` olur → `{status:"challenged"}`.
+   - Aksi halde (etiket yok / aktif değil / kendi etiketi / süre doldu): teminat iade → `{status:"not_challengeable", refunded:true}`.
+3. Hakem kararı HTTP'ye AÇIK DEĞİL; yönetici kendi bilgisayarında çalıştırır:
+   `cd server && npm run resolve -- "+905550001111" unfair|fair`
+   (`unfair`: etiket kaldırılır, etiketleyenin depozitosu yanar: yarısı itiraz edene, yarısı platforma; itiraz teminatı iade. `fair`: etiket kalır, teminat platforma gider.)
+   Ödemeler kazanç olarak yazılır; Earnings sekmesinden çekilir.
+
+## Demo için kısa itiraz süresi
+`init_with_window(admin, token, deposit, query_fee, window_secs)` yalnızca demo/test dağıtımı içindir;
+normal dağıtım `init` ile 7 gün kullanır. Web'deki "7 days" yazısı sabittir; kısa süreli demoda bunu sözlü belirt.

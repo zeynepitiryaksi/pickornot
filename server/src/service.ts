@@ -106,3 +106,47 @@ export async function tagNumber(
     tagInFlight.delete(nonce);
   }
 }
+
+/**
+ * İtiraz sonucu. `not_challengeable`: etiket yok / aktif değil / kendi etiketin / süre doldu;
+ * teminat zincirde iade edildi.
+ */
+export type ChallengeResult = { status: "challenged" } | { status: "not_challengeable"; refunded: true };
+
+const challengeInFlight = new Set<string>();
+
+/**
+ * İtiraz: itiraz eden teminatı önce emanete yatırır (`submit_challenge`),
+ * sunucu burada anahtarla etiketi itirazda işaretler. Anahtar kullanıcıya geçmez.
+ */
+export async function challengeNumber(
+  deps: LookupDeps,
+  phoneInput: string,
+  nonceInput: string,
+): Promise<ChallengeResult> {
+  const key = phoneKey(deps.hmacSecret, phoneInput);
+  if (!/^[0-9a-fA-F]{64}$/.test(nonceInput)) throw new InvalidNonceError();
+  const nonce = nonceInput.toLowerCase();
+
+  if (challengeInFlight.has(nonce)) throw new PaymentAlreadyUsedError();
+  challengeInFlight.add(nonce);
+  try {
+    const record = await deps.chain.getChallengeSubmission(nonce);
+    if (record === null) throw new PaymentNotFoundError();
+    if (record.status !== "Open") throw new PaymentAlreadyUsedError();
+
+    const { applied } = await deps.chain.settleChallenge(nonce, key);
+    return applied ? { status: "challenged" } : { status: "not_challengeable", refunded: true };
+  } finally {
+    challengeInFlight.delete(nonce);
+  }
+}
+
+/** Hakem kararı (yalnızca admin script'i kullanır; HTTP'ye AÇIK DEĞİL). */
+export async function resolveNumber(
+  deps: LookupDeps,
+  phoneInput: string,
+  labelIsUnfair: boolean,
+): Promise<{ txHash: string }> {
+  return deps.chain.resolveChallenge(phoneKey(deps.hmacSecret, phoneInput), labelIsUnfair);
+}

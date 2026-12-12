@@ -54,11 +54,12 @@ export interface UiError {
   waitSeconds?: number;
 }
 
-export type Mode = "lookup" | "tag";
+export type Mode = "lookup" | "tag" | "challenge";
 
 /** `mode`: hata metinleri sorguda "payment", etiket eklemede "deposit" der. */
 export function describeError(e: unknown, mode: Mode = "lookup"): UiError {
-  const tag = mode === "tag";
+  const tag = mode === "tag" || mode === "challenge";
+  const noun = mode === "challenge" ? "challenge" : "report";
   if (e instanceof ApiError) {
     switch (e.kind) {
       case "payment_not_found":
@@ -66,7 +67,7 @@ export function describeError(e: unknown, mode: Mode = "lookup"): UiError {
           icon: "search",
           title: tag ? "Deposit not found" : "Payment not found",
           body: tag
-            ? "We couldn't find your deposit in escrow. Check your wallet, then try again."
+            ? `We couldn't find your deposit in escrow. Check your wallet, then try again.`
             : "We couldn't find your payment in escrow. Check your wallet, then try again.",
           action: "retry",
           actionLabel: "Try again",
@@ -76,10 +77,10 @@ export function describeError(e: unknown, mode: Mode = "lookup"): UiError {
           icon: "card",
           title: tag ? "This deposit was already used" : "This payment was already used",
           body: tag
-            ? "Each deposit covers one report. Start a new one to report this number."
+            ? `Each deposit covers one ${noun}. Start a new one to ${noun} this number.`
             : "Each payment covers one lookup. Start a new one to check this number.",
           action: "restart",
-          actionLabel: tag ? "Start new report" : "Start new lookup",
+          actionLabel: tag ? `Start new ${noun}` : "Start new lookup",
         };
       case "rate_limited":
         return {

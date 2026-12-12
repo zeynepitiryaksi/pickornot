@@ -13,6 +13,8 @@ export type LookupResult =
 
 export type TagResult = { status: "added" } | { status: "already_labeled"; refunded: true };
 
+export type ChallengeResult = { status: "challenged" } | { status: "not_challengeable"; refunded: true };
+
 export type ApiErrorKind =
   | "invalid_phone"
   | "invalid_nonce"
@@ -111,5 +113,18 @@ export async function tag(phone: string, nonce: string, f: Fetch = fetch, base =
 
   if (b?.status === "added") return { status: "added" };
   if (b?.status === "already_labeled") return { status: "already_labeled", refunded: true };
+  throw new ApiError("unknown", "Server sent an unexpected answer.");
+}
+
+export async function challenge(phone: string, nonce: string, f: Fetch = fetch, base = API_BASE): Promise<ChallengeResult> {
+  const b = (await request(
+    "/api/challenge",
+    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ phone, nonce }) },
+    f,
+    base,
+  )) as { status?: string } | null;
+
+  if (b?.status === "challenged") return { status: "challenged" };
+  if (b?.status === "not_challengeable") return { status: "not_challengeable", refunded: true };
   throw new ApiError("unknown", "Server sent an unexpected answer.");
 }

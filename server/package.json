@@ -12,6 +12,7 @@
     "build": "tsc -p tsconfig.build.json",
     "key": "tsx --env-file=.env src/scripts/key.ts",
     "lookup": "tsx --env-file=.env src/scripts/lookup.ts",
+    "resolve": "tsx --env-file=.env src/scripts/resolve.ts",
     "start": "tsx --env-file=.env src/index.ts"
   },
   "devDependencies": {

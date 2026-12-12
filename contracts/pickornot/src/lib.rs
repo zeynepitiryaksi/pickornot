@@ -7,9 +7,9 @@ use soroban_sdk::{contract, contractimpl, token, Address, BytesN, Env, Vec};
 
 pub use error::Error;
 pub use types::{
-    Category, ChallengeRecord, Config, DataKey, DepositSummary, Label, LabelStatus, PhoneKey,
-    QueryRecord, QueryStatus, TagRecord, TagStatus, BPS_DENOMINATOR, CHALLENGE_WINDOW_SECS,
-    TAGGER_SHARE_BPS,
+    Category, ChallengeRecord, ChallengeSubmission, Config, DataKey, DepositSummary, Label,
+    LabelStatus, PhoneKey, QueryRecord, QueryStatus, TagRecord, TagStatus, BPS_DENOMINATOR,
+    CHALLENGE_WINDOW_SECS, TAGGER_SHARE_BPS,
 };
 
 /// Testnet'te ~5 sn/ledger: günde yaklaşık 17_280 ledger.
@@ -42,6 +42,37 @@ fn index_label(env: &Env, tagger: &Address, key: &PhoneKey) {
     persistent.extend_ttl(&ikey, TTL_THRESHOLD, TTL_EXTEND_TO);
 }
 
+fn do_init(
+    env: &Env,
+    admin: Address,
+    token: Address,
+    deposit: i128,
+    query_fee: i128,
+    window_secs: u64,
+) -> Result<(), Error> {
+    admin.require_auth();
+
+    let storage = env.storage().instance();
+    if storage.has(&DataKey::Admin) {
+        return Err(Error::AlreadyInitialized);
+    }
+    if deposit <= 0 || query_fee <= 0 || window_secs == 0 {
+        return Err(Error::InvalidConfig);
+    }
+
+    storage.set(&DataKey::Admin, &admin);
+    storage.set(
+        &DataKey::Config,
+        &Config {
+            token,
+            deposit,
+            query_fee,
+            challenge_window_secs: window_secs,
+        },
+    );
+    Ok(())
+}
+
 /// PickOrNot: sorgu başı mikro ödemeli spam/dolandırıcı numara kaydı.
 ///
 /// Adım 2: veri modeli + init. İş mantığı (add_label, query, claim,
@@ -64,26 +95,27 @@ impl PickOrNot {
         deposit: i128,
         query_fee: i128,
     ) -> Result<(), Error> {
-        admin.require_auth();
+        do_init(
+            &env,
+            admin,
+            token,
+            deposit,
+            query_fee,
+            CHALLENGE_WINDOW_SECS,
+        )
+    }
 
-        let storage = env.storage().instance();
-        if storage.has(&DataKey::Admin) {
-            return Err(Error::AlreadyInitialized);
-        }
-        if deposit <= 0 || query_fee <= 0 {
-            return Err(Error::InvalidConfig);
-        }
-
-        storage.set(&DataKey::Admin, &admin);
-        storage.set(
-            &DataKey::Config,
-            &Config {
-                token,
-                deposit,
-                query_fee,
-            },
-        );
-        Ok(())
+    /// Yalnızca demo/test dağıtımı için: itiraz süresini kısaltır (sn, > 0).
+    /// Gerçek dağıtım `init` kullanır (7 gün).
+    pub fn init_with_window(
+        env: Env,
+        admin: Address,
+        token: Address,
+        deposit: i128,
+        query_fee: i128,
+        window_secs: u64,
+    ) -> Result<(), Error> {
+        do_init(&env, admin, token, deposit, query_fee, window_secs)
     }
 
     /// Spam/dolandırıcı etiketi ekler ve depozitoyu sözleşmeye kilitler.
@@ -366,7 +398,7 @@ impl PickOrNot {
         if label.tagger == challenger {
             return Err(Error::SelfChallenge);
         }
-        if env.ledger().timestamp() >= label.created_at + CHALLENGE_WINDOW_SECS {
+        if env.ledger().timestamp() >= label.created_at + config.challenge_window_secs {
             return Err(Error::ChallengeWindowClosed);
         }
 
@@ -389,6 +421,100 @@ impl PickOrNot {
         persistent.extend_ttl(&label_key, TTL_THRESHOLD, TTL_EXTEND_TO);
         persistent.extend_ttl(&challenge_key, TTL_THRESHOLD, TTL_EXTEND_TO);
         Ok(())
+    }
+
+    /// İtiraz başvurusu: teminatı emanete kilitler. Numara/anahtar BURADA YOK;
+    /// anahtarı yalnızca sunucu (admin) `settle_challenge` ile bilerek kullanır.
+    /// `nonce` tek kullanımlıktır.
+    pub fn submit_challenge(env: Env, challenger: Address, nonce: BytesN<32>) -> Result<(), Error> {
+        challenger.require_auth();
+        let config = Self::config(env.clone())?;
+        let skey = DataKey::ChallengeSub(nonce);
+        let persistent = env.storage().persistent();
+        if persistent.has(&skey) {
+            return Err(Error::NonceUsed);
+        }
+
+        token::Client::new(&env, &config.token).transfer(
+            &challenger,
+            env.current_contract_address(),
+            &config.deposit,
+        );
+        persistent.set(
+            &skey,
+            &ChallengeSubmission {
+                challenger,
+                deposit: config.deposit,
+                status: TagStatus::Open,
+            },
+        );
+        persistent.extend_ttl(&skey, TTL_THRESHOLD, TTL_EXTEND_TO);
+        env.storage()
+            .instance()
+            .extend_ttl(TTL_THRESHOLD, TTL_EXTEND_TO);
+        Ok(())
+    }
+
+    /// Sunucu (v1: admin) başvuruyu anahtarla sonuçlandırır.
+    /// - Etiket aktifse, itiraz eden etiketleyen değilse ve süre dolmadıysa: etiket
+    ///   `Challenged` olur, teminat itiraza bağlanır; `true`.
+    /// - Aksi halde (etiket yok / aktif değil / kendi etiketi / süre doldu): teminat iade edilir; `false`.
+    pub fn settle_challenge(env: Env, nonce: BytesN<32>, key: PhoneKey) -> Result<bool, Error> {
+        let admin = Self::admin(env.clone())?;
+        admin.require_auth();
+        let config = Self::config(env.clone())?;
+
+        let skey = DataKey::ChallengeSub(nonce);
+        let persistent = env.storage().persistent();
+        let mut sub: ChallengeSubmission = persistent.get(&skey).ok_or(Error::TagNotFound)?;
+        if sub.status != TagStatus::Open {
+            return Err(Error::TagAlreadySettled);
+        }
+
+        let label_key = DataKey::Label(key.clone());
+        let label: Option<Label> = persistent.get(&label_key);
+        let valid = match &label {
+            Some(l) => {
+                l.status == LabelStatus::Active
+                    && l.tagger != sub.challenger
+                    && env.ledger().timestamp() < l.created_at + config.challenge_window_secs
+            }
+            None => false,
+        };
+
+        if !valid {
+            sub.status = TagStatus::Refunded;
+            persistent.set(&skey, &sub);
+            token::Client::new(&env, &config.token).transfer(
+                &env.current_contract_address(),
+                &sub.challenger,
+                &sub.deposit,
+            );
+            return Ok(false);
+        }
+
+        let mut label = label.unwrap();
+        sub.status = TagStatus::Applied;
+        persistent.set(&skey, &sub);
+        label.status = LabelStatus::Challenged;
+        persistent.set(&label_key, &label);
+        let challenge_key = DataKey::Challenge(key);
+        persistent.set(
+            &challenge_key,
+            &ChallengeRecord {
+                challenger: sub.challenger,
+                deposit: sub.deposit,
+            },
+        );
+        persistent.extend_ttl(&label_key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        persistent.extend_ttl(&challenge_key, TTL_THRESHOLD, TTL_EXTEND_TO);
+        Ok(true)
+    }
+
+    pub fn get_challenge_submission(env: Env, nonce: BytesN<32>) -> Option<ChallengeSubmission> {
+        env.storage()
+            .persistent()
+            .get(&DataKey::ChallengeSub(nonce))
     }
 
     /// Hakem (v1: admin) itirazı sonuçlandırır.
@@ -443,7 +569,7 @@ impl PickOrNot {
         if label.status != LabelStatus::Active || label.deposit <= 0 {
             return Err(Error::DepositNotReleasable);
         }
-        if env.ledger().timestamp() < label.created_at + CHALLENGE_WINDOW_SECS {
+        if env.ledger().timestamp() < label.created_at + config.challenge_window_secs {
             return Err(Error::ChallengeWindowOpen);
         }
 
@@ -461,6 +587,9 @@ impl PickOrNot {
     /// Etiketleyenin depozito özeti: geri alınabilir, kilitli ve en yakın açılış zamanı.
     /// Yalnızca Active etiketlerdeki depozito sayılır; itirazdaki (Challenged) kilitlidir.
     pub fn deposits(env: Env, tagger: Address) -> DepositSummary {
+        let window = Self::config(env.clone())
+            .map(|c| c.challenge_window_secs)
+            .unwrap_or(CHALLENGE_WINDOW_SECS);
         let now = env.ledger().timestamp();
         let persistent = env.storage().persistent();
         let keys: Vec<PhoneKey> = persistent
@@ -480,7 +609,7 @@ impl PickOrNot {
             }
             match label.status {
                 LabelStatus::Active => {
-                    let unlock = label.created_at + CHALLENGE_WINDOW_SECS;
+                    let unlock = label.created_at + window;
                     if now >= unlock {
                         summary.releasable += label.deposit;
                     } else {
@@ -516,7 +645,7 @@ impl PickOrNot {
             };
             if label.status != LabelStatus::Active
                 || label.deposit <= 0
-                || now < label.created_at + CHALLENGE_WINDOW_SECS
+                || now < label.created_at + config.challenge_window_secs
             {
                 continue;
             }

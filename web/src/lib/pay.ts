@@ -44,10 +44,18 @@ export function lockDeposit(opts: EscrowOpts & { category: Category }): Promise<
 }
 
 /**
+ * Sözleşmede submit_challenge(challenger, nonce) çağırır: itiraz teminatı emanete kilitlenir.
+ * Numara ya da anahtar BURADA YOK; itirazı sunucu işler.
+ */
+export function lockChallenge(opts: EscrowOpts): Promise<void> {
+  return callEscrow("submit_challenge", [], opts);
+}
+
+/**
  * Emanet çağrısı: ilk iki argüman (adres, nonce) ortaktır.
  * Sözleşme hatası #5 (NonceUsed): önceki deneme aslında sonuçlanmış, para zaten emanette; başarı sayılır.
  */
-async function callEscrow(fn: "query" | "submit_label", extraArgs: xdr.ScVal[], opts: EscrowOpts): Promise<void> {
+async function callEscrow(fn: "query" | "submit_label" | "submit_challenge", extraArgs: xdr.ScVal[], opts: EscrowOpts): Promise<void> {
   const { config, address, nonceHex, wallet, server } = opts;
   await invokeWithWallet({
     config,

@@ -56,6 +56,19 @@ pub struct Config {
     pub deposit: i128,
     /// Sorgu başı ücret.
     pub query_fee: i128,
+    /// İtiraz süresi (sn). Normal dağıtımda `CHALLENGE_WINDOW_SECS` (7 gün);
+    /// yalnızca demo/test dağıtımı `init_with_window` ile kısaltır.
+    pub challenge_window_secs: u64,
+}
+
+/// İtiraz başvurusu (emanet): itiraz edenin teminatı kilitlidir, numara anahtarı yoktur.
+/// Sunucu `settle_challenge` ile anahtarı bilerek sonuçlandırır.
+#[contracttype]
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub struct ChallengeSubmission {
+    pub challenger: Address,
+    pub deposit: i128,
+    pub status: TagStatus,
 }
 
 /// Sorgu emanetinin durumu.
@@ -135,6 +148,8 @@ pub enum DataKey {
     /// Etiketleyenin yazılmış etiket anahtarları (persistent, Vec<PhoneKey>).
     /// Depozito iadesini anahtarı tarayıcıya vermeden yapabilmek için tutulur.
     TaggerLabels(Address),
+    /// İtiraz başvurusu, itiraz edenin seçtiği 32 baytlık nonce ile (persistent).
+    ChallengeSub(BytesN<32>),
 }
 
 /// Etiketleyenin depozito özeti (`deposits` döndürür). Tutarlar stroop cinsindendir.

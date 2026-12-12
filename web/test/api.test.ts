@@ -1,5 +1,5 @@
 import { describe, expect, it, vi } from "vitest";
-import { ApiError, fetchConfig, lookup, tag } from "../src/lib/api";
+import { ApiError, challenge, fetchConfig, lookup, tag } from "../src/lib/api";
 
 const json = (status: number, body: unknown) =>
   vi.fn().mockResolvedValue(new Response(JSON.stringify(body), { status, headers: { "content-type": "application/json" } }));
@@ -75,5 +75,23 @@ describe("tag", () => {
     await expect(tag("+1", "n", json(402, { error: "payment_not_found" }), "")).rejects.toMatchObject({ kind: "payment_not_found" });
     await expect(tag("+1", "n", json(409, {}), "")).rejects.toMatchObject({ kind: "payment_already_used" });
     await expect(tag("+1", "n", json(200, { status: "wat" }), "")).rejects.toBeInstanceOf(ApiError);
+  });
+});
+
+describe("challenge", () => {
+  it("posts to /api/challenge and returns challenged", async () => {
+    const f = json(200, { status: "challenged" });
+    await expect(challenge("+905550001111", "a".repeat(64), f, "")).resolves.toEqual({ status: "challenged" });
+    expect(f.mock.calls[0][0]).toBe("/api/challenge");
+  });
+
+  it("returns not_challengeable with refund", async () => {
+    const f = json(200, { status: "not_challengeable", refunded: true });
+    await expect(challenge("+1", "n", f, "")).resolves.toEqual({ status: "not_challengeable", refunded: true });
+  });
+
+  it("maps 402 and rejects odd answers", async () => {
+    await expect(challenge("+1", "n", json(402, { error: "payment_not_found" }), "")).rejects.toMatchObject({ kind: "payment_not_found" });
+    await expect(challenge("+1", "n", json(200, { status: "??" }), "")).rejects.toBeInstanceOf(ApiError);
   });
 });

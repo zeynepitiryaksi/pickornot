@@ -1,5 +1,5 @@
 import { useId } from "react";
-import { DEPOSIT_XLM, FEE_XLM } from "../lib/constants";
+import { CHALLENGE_DEPOSIT_XLM, DEPOSIT_XLM, FEE_XLM } from "../lib/constants";
 import { COUNTRIES, phoneHint, type Country, type PhoneCheck } from "../lib/phone";
 import type { Category } from "../lib/pay";
 import { Chevron } from "./icons";
@@ -27,6 +27,7 @@ interface Props {
 export function LookupCard(p: Props) {
   const id = useId();
   const report = p.mode === "report";
+  const challenge = p.mode === "challenge";
   const busy = p.progress !== null;
   const valid = p.check.ok;
   const hint = !p.check.ok && p.value.trim() !== "" ? phoneHint(p.check.reason) : null;
@@ -99,8 +100,14 @@ export function LookupCard(p: Props) {
       {busy ? (
         <ProgressList
           step={p.progress ?? "paying"}
-          payingText={report ? `Locking ${DEPOSIT_XLM} XLM deposit…` : `Paying ${FEE_XLM} XLM into escrow…`}
-          lookingText={report ? "Adding the number to the list…" : "Looking up the number…"}
+          payingText={
+            challenge
+              ? `Locking ${CHALLENGE_DEPOSIT_XLM} XLM deposit…`
+              : report
+                ? `Locking ${DEPOSIT_XLM} XLM deposit…`
+                : `Paying ${FEE_XLM} XLM into escrow…`
+          }
+          lookingText={challenge ? "Filing the challenge…" : report ? "Adding the number to the list…" : "Looking up the number…"}
           hint={`${p.progress === "paying" ? "Confirm the request in your wallet. " : "This takes a few seconds. "}Keep this tab open.`}
         />
       ) : (
@@ -110,15 +117,24 @@ export function LookupCard(p: Props) {
               ? p.connecting
                 ? "Connecting…"
                 : "Connect wallet to continue"
-              : report
-                ? "Report number"
-                : "Check number"}
+              : challenge
+                ? "Challenge report"
+                : report
+                  ? "Report number"
+                  : "Check number"}
           </button>
           <p className="helper">
-            {report
-              ? `${DEPOSIT_XLM} XLM deposit, locked while your report stands. You earn 80% of every lookup.`
-              : `${FEE_XLM} XLM per lookup. No record found? You're not charged.`}
+            {challenge
+              ? `${CHALLENGE_DEPOSIT_XLM} XLM deposit. If the referee agrees the report is unfair, you get it back plus half of the reporter's deposit.`
+              : report
+                ? `${DEPOSIT_XLM} XLM deposit, locked while your report stands. You earn 80% of every lookup.`
+                : `${FEE_XLM} XLM per lookup. No record found? You're not charged.`}
           </p>
+          {challenge && (
+            <p className="helper helper-note">
+              Only challenge reports you know are wrong. If the referee keeps the report, you lose your deposit.
+            </p>
+          )}
           {report && <p className="helper helper-note">Only report numbers used for scams or spam, never a private person.</p>}
         </>
       )}
