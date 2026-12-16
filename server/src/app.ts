@@ -30,6 +30,8 @@ export interface AppOptions {
   limits?: { global?: number; lookup?: number; tag?: number };
   /** false = log yok. Aksi halde yalnızca yöntem ve adres loglanır. */
   logger?: false | { level: string; stream?: Writable };
+  /** Ters vekil (örn. Vercel) arkasında gerçek istemci IP'sini kullan. Aksi halde hız sınırı herkesi tek IP sayar. */
+  trustProxy?: boolean;
 }
 
 const phoneNonceBodySchema = {
@@ -60,6 +62,7 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
         }
       : false,
     bodyLimit: 1024,
+    trustProxy: opts.trustProxy ?? false,
     // Katı doğrulama: fazladan alan ya da tür dönüşümü yok. Beklenmeyen veri
     // (örn. rehber) sessizce yutulmaz, reddedilir.
     ajv: { customOptions: { removeAdditional: false, coerceTypes: false } },
