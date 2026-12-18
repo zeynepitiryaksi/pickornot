@@ -4,10 +4,11 @@ import { buildApp } from "./api.js";
 import { createChain } from "./chain.js";
 import { loadChainConfig, loadConfig, loadHttpConfig } from "./config.js";
 
-// Vercel'de süreç kendi portunu dinlemez; uygulama dışa aktarılır ve istekleri Vercel yönlendirir.
 const onVercel = Boolean(process.env.VERCEL);
 
-let app: FastifyInstance;
+let app: FastifyInstance | undefined;
+let bootError: string | undefined;
+
 try {
   const { hmacSecret } = loadConfig();
   const chainCfg = loadChainConfig();
@@ -33,11 +34,22 @@ try {
     trustProxy: onVercel,
   });
 
-  // Yerelde yalnızca bu makineye bağlanır; dışarı açmak ayrı bir karardır.
   if (!onVercel) await app.listen({ port: http.port, host: "127.0.0.1" });
 } catch (e) {
-  console.error(e instanceof Error ? `${e.name}: ${e.message}` : String(e));
-  process.exit(1);
+  bootError = e instanceof Error ? `${e.name}: ${e.message}` : String(e);
+  console.error(bootError);
+  if (!onVercel) process.exit(1);
 }
 
-export default app;
+export default onVercel
+  ? async (req: any, res: any) => {
+      if (bootError || !app) {
+        res.statusCode = 500;
+        res.setHeader("content-type", "text/plain; charset=utf-8");
+        res.end(`BOOT_ERROR:\n${bootError ?? "app undefined"}`);
+        return;
+      }
+      await app.ready();
+      app.server.emit("request", req, res);
+    }
+  : app;
