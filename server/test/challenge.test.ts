@@ -1,6 +1,6 @@
 import { Account, Address, Keypair, Networks, StrKey, nativeToScVal, scValToNative, xdr } from "@stellar/stellar-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildApp } from "../src/api.js";
 import {
   ChainError,
   createChain,

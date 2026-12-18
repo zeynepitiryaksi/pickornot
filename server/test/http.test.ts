@@ -1,6 +1,6 @@
 import { Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildApp, type AppOptions } from "../src/app.js";
+import { buildApp, type AppOptions } from "../src/api.js";
 import { ChainError, type Chain, type Label, type QueryRecord } from "../src/chain.js";
 
 const SECRET = Buffer.from("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "hex");

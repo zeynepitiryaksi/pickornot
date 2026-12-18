@@ -1,6 +1,6 @@
 import { rpc } from "@stellar/stellar-sdk";
 import type { FastifyInstance } from "fastify";
-import { buildApp } from "./app.js";
+import { buildApp } from "./api.js";
 import { createChain } from "./chain.js";
 import { loadChainConfig, loadConfig, loadHttpConfig } from "./config.js";
 

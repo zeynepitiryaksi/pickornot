@@ -1,6 +1,6 @@
 import { Account, Address, Keypair, Networks, StrKey, nativeToScVal, xdr } from "@stellar/stellar-sdk";
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { buildApp } from "../src/app.js";
+import { buildApp } from "../src/api.js";
 import { ChainError, createChain, parseTagRecord, type Chain, type RpcLike, type TagRecord } from "../src/chain.js";
 import { InvalidPhoneError } from "../src/phone.js";
 import { phoneKey } from "../src/phoneKey.js";
