@@ -26,6 +26,7 @@ import { LookupCard, type Progress } from "./components/LookupCard";
 import { ReportResultCard } from "./components/ReportResultCard";
 import { ChallengeResultCard } from "./components/ChallengeResultCard";
 import { ResultCard } from "./components/ResultCard";
+import { TrustChips } from "./components/TrustChips";
 import { Steps } from "./components/Steps";
 import { Tabs, type Mode } from "./components/Tabs";
 
@@ -292,6 +293,7 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
           {showForm && (
             <>
               <Tabs mode={mode} onChange={switchMode} disabled={view.name === "progress"} />
+              {mode === "check" && <p className="eyebrow">Pay-per-lookup spam and scam check</p>}
               <h1 className="hero-title">{HERO[mode].title}</h1>
               <p className="hero-sub">{HERO[mode].sub}</p>
               {formMode === null ? (
@@ -324,6 +326,7 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
               />
               )}
               {formMode !== null && <Steps mode={formMode} />}
+              {mode === "check" && <TrustChips />}
             </>
           )}
           {view.name === "result" && <ResultCard phone={view.phone} result={view.result} onReset={reset} />}
