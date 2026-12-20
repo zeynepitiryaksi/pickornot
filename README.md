@@ -1,10 +1,50 @@
-# PickOrNot
+<p align="center">
+  <img src="docs/assets/logo.png" alt="PickOrNot logo" width="140" />
+</p>
 
-> **Know before you pick up.**
+<h1 align="center">PickOrNot</h1>
+
+<p align="center"><b>Know before you pick up.</b></p>
+
+<p align="center">
+  <a href="https://pickornot.vercel.app"><img alt="Live demo" src="https://img.shields.io/badge/Live%20demo-pickornot.vercel.app-4F46E5?style=for-the-badge" /></a>
+  <a href="https://stellar.expert/explorer/testnet/contract/CCLLRY4CYFQDLXYIEIVBUQ4SIEV25QKMNZMJ534RGNJCFNT4ANDBINSJ"><img alt="Contract on Stellar Expert" src="https://img.shields.io/badge/Contract-Stellar%20Expert-0F1115?style=for-the-badge&logo=stellar&logoColor=white" /></a>
+</p>
+
+<p align="center">
+  <img alt="Rust" src="https://img.shields.io/badge/Rust-Soroban%20contract-000000?logo=rust&logoColor=white" />
+  <img alt="Stellar" src="https://img.shields.io/badge/Stellar-Testnet-7D00FF?logo=stellar&logoColor=white" />
+  <img alt="TypeScript" src="https://img.shields.io/badge/TypeScript-3178C6?logo=typescript&logoColor=white" />
+  <img alt="Node.js" src="https://img.shields.io/badge/Node.js-22-339933?logo=nodedotjs&logoColor=white" />
+  <img alt="Fastify" src="https://img.shields.io/badge/Fastify-000000?logo=fastify&logoColor=white" />
+  <img alt="React" src="https://img.shields.io/badge/React-19-61DAFB?logo=react&logoColor=black" />
+  <img alt="Vite" src="https://img.shields.io/badge/Vite-646CFF?logo=vite&logoColor=white" />
+  <img alt="Tests" src="https://img.shields.io/badge/tests-300%2B%20passing-2EA44F" />
+</p>
 
 PickOrNot is a pay-per-lookup registry of spam and scam phone numbers, built on Stellar (Soroban smart contracts). Anyone can check an unknown number for a tiny fee. Anyone can report a scam or spam number and earn a share of every lookup. Bad reports are punished with money, not with moderation promises.
 
 **Hackathon project. Testnet only, fake numbers only.**
+
+## At a glance
+
+| | |
+|---|---|
+| **Try it** | [pickornot.vercel.app](https://pickornot.vercel.app). You need the [Freighter](https://www.freighter.app) wallet on **Testnet**. Use fake numbers such as `+90 555 000 00 01`. |
+| **Contract (Testnet)** | [`CCLLRY4C...INSJ`](https://stellar.expert/explorer/testnet/contract/CCLLRY4CYFQDLXYIEIVBUQ4SIEV25QKMNZMJ534RGNJCFNT4ANDBINSJ) |
+| **Fees** | 0.1 XLM per lookup, 5 XLM deposit to report or challenge |
+| **Why Stellar** | Cheap, fast payments make a 0.1 XLM pay-per-query model practical, and Soroban holds the escrow, the 80/20 split and the deposits on chain |
+
+## Built with
+
+| Layer | Technology |
+|---|---|
+| Smart contract | **Rust**, `soroban-sdk` 30, Soroban on Stellar Testnet |
+| Server | **TypeScript**, Node 22, Fastify, `@stellar/stellar-sdk` |
+| Web app | **TypeScript**, React 19, Vite, plain CSS (light and dark) |
+| Wallet | Freighter |
+| Hosting | Vercel (server and web as two projects) |
+| Tests | `cargo test` (81), Vitest on the server (109) and the web app (111) |
 
 ## The problem
 
@@ -142,6 +182,7 @@ npm run resolve -- "+905550001111" fair     # report stands: challenger deposit 
 
 - **The referee is a single admin account.** This is a central point of trust. A multi-referee or community-vote design is the natural next step.
 - **Testnet and fake numbers only.** Not audited, not for real funds.
+- The hosted demo runs the server as serverless functions on Vercel. Its in-memory rate limit and in-flight payment guard are per instance, so they are weaker than on a single long-running server.
 - One report per number. A removed number cannot be re-reported yet.
 - "Burned" deposits are not destroyed: half goes to the challenger, half to the platform.
 - If the server fails to answer after a payment is confirmed, the fee can be charged without a result being shown. This is documented in `docs/API.md`.
