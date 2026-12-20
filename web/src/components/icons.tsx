@@ -1,18 +1,10 @@
-import type { SVGProps } from "react";
+import type { ImgHTMLAttributes, SVGProps } from "react";
 
 type P = SVGProps<SVGSVGElement>;
 const base = { width: 20, height: 20, viewBox: "0 0 24 24", fill: "none", stroke: "currentColor", strokeWidth: 1.8, strokeLinecap: "round", strokeLinejoin: "round", "aria-hidden": true } as const;
 
-export function LogoMark(p: P) {
-  return (
-    <svg width="28" height="28" viewBox="0 0 32 32" aria-hidden="true" {...p}>
-      <path d="M16 2.5 5 6.6v8.2c0 6.6 4.5 11.9 11 14.7 6.5-2.8 11-8.1 11-14.7V6.6z" fill="var(--accent)" />
-      <path
-        d="M12.2 10.2c.5-.5 1.3-.5 1.7.1l1.3 1.8c.3.5.3 1.1-.1 1.5l-.8.8c.8 1.5 2 2.7 3.5 3.5l.8-.8c.4-.4 1-.4 1.5-.1l1.8 1.3c.6.4.6 1.2.1 1.7l-.9.9c-.8.8-2 1-3 .6-3.4-1.4-6-4-7.4-7.4-.4-1-.2-2.2.6-3z"
-        fill="var(--on-accent)"
-      />
-    </svg>
-  );
+export function LogoMark(p: ImgHTMLAttributes<HTMLImageElement>) {
+  return <img src="/logo.png" width="32" height="32" alt="" aria-hidden="true" decoding="async" style={{ borderRadius: 8 }} {...p} />;
 }
 export const Dialpad = (p: P) => (
   <svg {...base} {...p} fill="currentColor" stroke="none">
