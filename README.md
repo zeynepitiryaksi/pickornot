@@ -46,6 +46,18 @@ PickOrNot is a pay-per-lookup registry of spam and scam phone numbers, built on 
 | Hosting | Vercel (server and web as two projects) |
 | Tests | `cargo test` (81), Vitest on the server (109) and the web app (111) |
 
+## Screenshots
+
+<table>
+  <tr>
+    <td align="center"><img src="docs/assets/check.png" alt="Check a number" width="360" /><br /><sub><b>Check</b>: look up a number for 0.1 XLM</sub></td>
+    <td align="center"><img src="docs/assets/report.png" alt="Report a number" width="360" /><br /><sub><b>Report</b>: lock 5 XLM, earn 80% of lookups</sub></td>
+  </tr>
+  <tr>
+    <td align="center" colspan="2"><img src="docs/assets/earnings.png" alt="Earnings" width="360" /><br /><sub><b>Earnings</b>: withdraw your share and release deposits</sub></td>
+  </tr>
+</table>
+
 ## The problem
 
 Scam and spam calls are everywhere, and the tools that fight them have trade-offs:
@@ -74,6 +86,10 @@ Wrong reports cost the tagger their deposit. False challenges cost the challenge
 - Tagger addresses are never returned to people who look a number up.
 
 ## How it works
+
+<p align="center"><img src="docs/assets/flow.png" alt="How a lookup works: the browser escrows the fee, the server verifies it and settles with the HMAC key, the contract pays out or refunds" width="900" /></p>
+
+The same flow as plain text:
 
 ```
  Browser (React + Freighter)          Server (Node + TypeScript)            Soroban contract
