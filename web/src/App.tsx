@@ -26,6 +26,7 @@ import { LookupCard, type Progress } from "./components/LookupCard";
 import { ReportResultCard } from "./components/ReportResultCard";
 import { ChallengeResultCard } from "./components/ChallengeResultCard";
 import { ResultCard } from "./components/ResultCard";
+import { FlowAnimation } from "./components/FlowAnimation";
 import { TrustChips } from "./components/TrustChips";
 import { Steps } from "./components/Steps";
 import { Tabs, type Mode } from "./components/Tabs";
@@ -327,6 +328,7 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
               )}
               {formMode !== null && <Steps mode={formMode} />}
               {mode === "check" && <TrustChips />}
+              {mode === "check" && <FlowAnimation />}
             </>
           )}
           {view.name === "result" && <ResultCard phone={view.phone} result={view.result} onReset={reset} />}
