@@ -3,13 +3,18 @@
 ## Neden böyle?
 Zincirdeki veri herkese açıktır. Numaranın HMAC anahtarını etiketleyene verirsek,
 o kişi sorgu ücreti ödemeden zincirden sonucu okuyabilir (ücret duvarı delinir).
-Bu yüzden anahtar yalnızca sunucuda kalır; etiket ekleme de sorgu gibi emanetle yapılır.
+Bu yüzden anahtar API'den verilmez, sunucuda hesaplanır; etiket ekleme de sorgu gibi emanetle yapılır.
+Not: sunucu anahtarı `settle_label` parametresi olarak yazdığı için anahtar, işlemden sonra zincirde
+görünür hale gelir (bilinen v1 sınırı: `PAYMENT_FLOW.md`).
 
 ## Akış
-1. Etiketleyen numarayı ve kategoriyi seçer; arayüz rastgele 32 baytlık `nonce` üretir.
+1. Etiketleyen numarayı ve kategoriyi seçer; arayüz rastgele 32 baytlık `salt` üretir ve
+   `nonce = SHA256("pickornot:nonce:v1:" + E.164 + ":" + salt)` hesaplar.
+   Nonce numaraya bağlı olduğu için, zincirde açık duran bir depozito başkasının numarasını etiketlemek
+   için harcanamaz (eskiden mümkündü; etiket depozitosu sahibine yazılırdı).
 2. Etiketleyen cüzdanıyla `submit_label(tagger, nonce, category)` çağırır:
    depozito emanete kilitlenir. Zincirde numara ya da anahtar yoktur.
-3. Arayüz sunucuya numarayı ve nonce'u gönderir (sonraki adım: `POST /api/tag`).
+3. Arayüz sunucuya numarayı ve salt'ı gönderir (`POST /api/tag {phone, salt}`); nonce'u sunucu türetir.
 4. Sunucu emaneti doğrular, anahtarı hesaplar, admin olarak `settle_label(nonce, key)` çağırır:
    - Numara için kayıt yoksa: etiket yazılır, etiketleyen = başvuran, depozito kilitli kalır.
    - Numara zaten etiketliyse: depozito otomatik iade edilir.

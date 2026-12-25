@@ -9,10 +9,10 @@ import {
   type ChallengeSubmission,
   type RpcLike,
 } from "../src/chain.js";
-import { InvalidPhoneError } from "../src/phone.js";
+import { InvalidSaltError, deriveNonce } from "../src/nonce.js";
+import { InvalidPhoneError, normalizePhone } from "../src/phone.js";
 import { phoneKey } from "../src/phoneKey.js";
 import {
-  InvalidNonceError,
   PaymentAlreadyUsedError,
   PaymentNotFoundError,
   challengeNumber,
@@ -21,7 +21,9 @@ import {
 
 const SECRET = Buffer.from("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "hex");
 const PHONE = "+90 555 000 11 11";
-const NONCE = "cd".repeat(32);
+const NONCE = "cd".repeat(32); // zincir istemcisi testlerinde düz değer
+const SALT = "34".repeat(32);
+const DERIVED = deriveNonce(normalizePhone("+90 555 000 11 11"), SALT);
 const KEY = "01".repeat(32);
 const admin = Keypair.random();
 const challengerG = Keypair.random().publicKey();
@@ -112,15 +114,15 @@ function fakeChain(over: Partial<Chain> = {}) {
 describe("challengeNumber", () => {
   it("teminat emanetteyse itiraz eder; itiraz edenin adresi DÖNMEZ", async () => {
     const chain = fakeChain();
-    const res = await challengeNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE);
+    const res = await challengeNumber({ chain, hmacSecret: SECRET }, PHONE, SALT);
     expect(res).toEqual({ status: "challenged" });
     expect(JSON.stringify(res)).not.toMatch(/GCHALLENGER/);
-    expect(chain.settleChallenge).toHaveBeenCalledWith(NONCE, phoneKey(SECRET, PHONE));
+    expect(chain.settleChallenge).toHaveBeenCalledWith(DERIVED, phoneKey(SECRET, PHONE));
   });
 
   it("geçersiz itirazda 'not_challengeable, iade edildi' döner", async () => {
     const chain = fakeChain({ settleChallenge: vi.fn(async () => ({ txHash: "c2", applied: false })) });
-    expect(await challengeNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE)).toEqual({
+    expect(await challengeNumber({ chain, hmacSecret: SECRET }, PHONE, SALT)).toEqual({
       status: "not_challengeable",
       refunded: true,
     });
@@ -128,20 +130,20 @@ describe("challengeNumber", () => {
 
   it("teminat yoksa reddeder ve sonuçlandırmaya girmez", async () => {
     const chain = fakeChain({ getChallengeSubmission: vi.fn(async () => null) });
-    await expect(challengeNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE)).rejects.toThrow(PaymentNotFoundError);
+    await expect(challengeNumber({ chain, hmacSecret: SECRET }, PHONE, SALT)).rejects.toThrow(PaymentNotFoundError);
     expect(chain.settleChallenge).not.toHaveBeenCalled();
   });
 
   it.each(["Applied", "Refunded"] as const)("başvuru zaten %s ise reddeder", async (status) => {
     const chain = fakeChain({ getChallengeSubmission: vi.fn(async () => ({ ...openSub, status })) });
-    await expect(challengeNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE)).rejects.toThrow(PaymentAlreadyUsedError);
+    await expect(challengeNumber({ chain, hmacSecret: SECRET }, PHONE, SALT)).rejects.toThrow(PaymentAlreadyUsedError);
     expect(chain.settleChallenge).not.toHaveBeenCalled();
   });
 
-  it("geçersiz numara/nonce'ta zincire hiç gitmez", async () => {
+  it("geçersiz numara/salt'ta zincire hiç gitmez", async () => {
     const chain = fakeChain();
-    await expect(challengeNumber({ chain, hmacSecret: SECRET }, "0555", NONCE)).rejects.toThrow(InvalidPhoneError);
-    await expect(challengeNumber({ chain, hmacSecret: SECRET }, PHONE, "kısa")).rejects.toThrow(InvalidNonceError);
+    await expect(challengeNumber({ chain, hmacSecret: SECRET }, "0555", SALT)).rejects.toThrow(InvalidPhoneError);
+    await expect(challengeNumber({ chain, hmacSecret: SECRET }, PHONE, "kısa")).rejects.toThrow(InvalidSaltError);
     expect(chain.getChallengeSubmission).not.toHaveBeenCalled();
   });
 });
@@ -176,37 +178,37 @@ const post = (app: Awaited<ReturnType<typeof makeApp>>, payload: unknown) =>
 
 describe("POST /api/challenge", () => {
   it("200 challenged / not_challengeable", async () => {
-    const ok = await post(await makeApp(), { phone: PHONE, nonce: NONCE });
+    const ok = await post(await makeApp(), { phone: PHONE, salt: SALT });
     expect(ok.statusCode).toBe(200);
     expect(ok.json()).toEqual({ status: "challenged" });
 
     const chain = fakeChain({ settleChallenge: vi.fn(async () => ({ txHash: "t", applied: false })) });
-    expect((await post(await makeApp(chain), { phone: PHONE, nonce: NONCE })).json()).toEqual({
+    expect((await post(await makeApp(chain), { phone: PHONE, salt: SALT })).json()).toEqual({
       status: "not_challengeable",
       refunded: true,
     });
   });
 
   it("402 teminat yok, 409 zaten kullanılmış, 400 geçersiz girdi, 502 zincir hatası", async () => {
-    const none = await post(await makeApp(fakeChain({ getChallengeSubmission: vi.fn(async () => null) })), { phone: PHONE, nonce: NONCE });
+    const none = await post(await makeApp(fakeChain({ getChallengeSubmission: vi.fn(async () => null) })), { phone: PHONE, salt: SALT });
     expect(none.statusCode).toBe(402);
 
     const used = await post(
       await makeApp(fakeChain({ getChallengeSubmission: vi.fn(async () => ({ ...openSub, status: "Applied" as const })) })),
-      { phone: PHONE, nonce: NONCE },
+      { phone: PHONE, salt: SALT },
     );
     expect(used.statusCode).toBe(409);
 
     const app = await makeApp();
-    expect((await post(app, { phone: "05550001111", nonce: NONCE })).json().error).toBe("invalid_phone");
-    expect((await post(app, { phone: PHONE, nonce: NONCE, extra: 1 })).statusCode).toBe(400);
+    expect((await post(app, { phone: "05550001111", salt: SALT })).json().error).toBe("invalid_phone");
+    expect((await post(app, { phone: PHONE, salt: SALT, extra: 1 })).statusCode).toBe(400);
 
     const boom = fakeChain({
       settleChallenge: vi.fn(async () => {
         throw new ChainError("boom", "txh");
       }),
     });
-    expect((await post(await makeApp(boom), { phone: PHONE, nonce: NONCE })).statusCode).toBe(502);
+    expect((await post(await makeApp(boom), { phone: PHONE, salt: SALT })).statusCode).toBe(502);
   });
 
   it("karar (resolve) HTTP'den ERİŞİLEMEZ", async () => {

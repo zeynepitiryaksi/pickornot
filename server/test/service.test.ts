@@ -1,9 +1,9 @@
 import { describe, expect, it, vi } from "vitest";
 import type { Chain, Label, QueryRecord } from "../src/chain.js";
-import { InvalidPhoneError } from "../src/phone.js";
+import { InvalidSaltError, deriveNonce } from "../src/nonce.js";
+import { InvalidPhoneError, normalizePhone } from "../src/phone.js";
 import { phoneKey } from "../src/phoneKey.js";
 import {
-  InvalidNonceError,
   PaymentAlreadyUsedError,
   PaymentNotFoundError,
   lookupNumber,
@@ -11,7 +11,9 @@ import {
 
 const SECRET = Buffer.from("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "hex");
 const PHONE = "+90 555 000 11 11";
-const NONCE = "ab".repeat(32);
+/** Tarayıcının ürettiği salt. Zincirdeki nonce bundan ve numaradan türetilir. */
+const SALT = "ab".repeat(32);
+const NONCE = deriveNonce(normalizePhone(PHONE), SALT);
 
 const open: QueryRecord = { payer: "GPAYER", amount: 1_000_000n, status: "Open" };
 const label: Label = {
@@ -34,7 +36,7 @@ function fakeChain(over: Partial<Chain> = {}) {
 describe("lookupNumber", () => {
   it("ödeme açıksa ve kayıt varsa sonucu döndürür; etiketleyen adresini SIZDIRMAZ", async () => {
     const chain = fakeChain();
-    const res = await lookupNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE);
+    const res = await lookupNumber({ chain, hmacSecret: SECRET }, PHONE, SALT);
 
     expect(res).toEqual({ status: "found", category: "Scam", labeledAt: 1_700_000_000 });
     expect(JSON.stringify(res)).not.toContain("GTAGGER");
@@ -42,7 +44,7 @@ describe("lookupNumber", () => {
 
   it("zincire doğru HMAC anahtarıyla gider (ham numara değil)", async () => {
     const chain = fakeChain();
-    await lookupNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE);
+    await lookupNumber({ chain, hmacSecret: SECRET }, PHONE, SALT);
 
     const expectedKey = phoneKey(SECRET, PHONE);
     expect(chain.settleQuery).toHaveBeenCalledWith(NONCE, expectedKey);
@@ -51,13 +53,13 @@ describe("lookupNumber", () => {
 
   it("kayıt yoksa 'bulunamadı, iade edildi' döner", async () => {
     const chain = fakeChain({ settleQuery: vi.fn(async () => ({ txHash: "tx2", label: null })) });
-    const res = await lookupNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE);
+    const res = await lookupNumber({ chain, hmacSecret: SECRET }, PHONE, SALT);
     expect(res).toEqual({ status: "not_found", refunded: true });
   });
 
   it("ödeme yoksa reddeder ve çözmeye hiç girmez (ödeme olmadan sonuç yok)", async () => {
     const chain = fakeChain({ getQuery: vi.fn(async () => null) });
-    await expect(lookupNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE)).rejects.toThrow(
+    await expect(lookupNumber({ chain, hmacSecret: SECRET }, PHONE, SALT)).rejects.toThrow(
       PaymentNotFoundError,
     );
     expect(chain.settleQuery).not.toHaveBeenCalled();
@@ -67,20 +69,20 @@ describe("lookupNumber", () => {
     "ödeme zaten %s ise reddeder (aynı ödeme iki kez kullanılamaz)",
     async (status) => {
       const chain = fakeChain({ getQuery: vi.fn(async () => ({ ...open, status })) });
-      await expect(lookupNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE)).rejects.toThrow(
+      await expect(lookupNumber({ chain, hmacSecret: SECRET }, PHONE, SALT)).rejects.toThrow(
         PaymentAlreadyUsedError,
       );
       expect(chain.settleQuery).not.toHaveBeenCalled();
     },
   );
 
-  it("geçersiz numarada ya da nonce'ta zincire hiç gitmez", async () => {
+  it("geçersiz numarada ya da salt'ta zincire hiç gitmez", async () => {
     const chain = fakeChain();
-    await expect(lookupNumber({ chain, hmacSecret: SECRET }, "05550001111", NONCE)).rejects.toThrow(
+    await expect(lookupNumber({ chain, hmacSecret: SECRET }, "05550001111", SALT)).rejects.toThrow(
       InvalidPhoneError,
     );
     await expect(lookupNumber({ chain, hmacSecret: SECRET }, PHONE, "kısa")).rejects.toThrow(
-      InvalidNonceError,
+      InvalidSaltError,
     );
     expect(chain.getQuery).not.toHaveBeenCalled();
   });
@@ -95,9 +97,9 @@ describe("lookupNumber", () => {
       }),
     });
 
-    const first = lookupNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE);
+    const first = lookupNumber({ chain, hmacSecret: SECRET }, PHONE, SALT);
     await new Promise((r) => setTimeout(r, 10)); // ilk istek çözme aşamasına girsin
-    await expect(lookupNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE)).rejects.toThrow(
+    await expect(lookupNumber({ chain, hmacSecret: SECRET }, PHONE, SALT)).rejects.toThrow(
       PaymentAlreadyUsedError,
     );
     release();
@@ -111,8 +113,8 @@ describe("lookupNumber", () => {
       .mockResolvedValueOnce({ txHash: "tx4", label });
     const chain = fakeChain({ settleQuery: settle });
 
-    await expect(lookupNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE)).rejects.toThrow("ağ hatası");
-    await expect(lookupNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE)).resolves.toMatchObject({
+    await expect(lookupNumber({ chain, hmacSecret: SECRET }, PHONE, SALT)).rejects.toThrow("ağ hatası");
+    await expect(lookupNumber({ chain, hmacSecret: SECRET }, PHONE, SALT)).resolves.toMatchObject({
       status: "found",
     });
   });

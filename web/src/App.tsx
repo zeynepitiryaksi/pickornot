@@ -11,7 +11,7 @@ import {
   type TagResult,
 } from "./lib/api";
 import { describeError, runSession, type Session, type UiError } from "./lib/flow";
-import { randomNonceHex } from "./lib/nonce";
+import { deriveNonce, randomSaltHex } from "./lib/nonce";
 import { claimEarnings as realClaim, readEarnings as realRead } from "./lib/earnings";
 import { lockChallenge as realLockChallenge, lockDeposit as realLock, payIntoEscrow as realPay, type Category } from "./lib/pay";
 import { COUNTRIES, toE164, type Country } from "./lib/phone";
@@ -36,9 +36,9 @@ type EscrowArgs = { config: PublicConfig; address: string; nonceHex: string; wal
 export interface AppDeps {
   wallet: Wallet;
   fetchConfig: () => Promise<PublicConfig>;
-  lookup: (phone: string, nonce: string) => Promise<LookupResult>;
-  tag: (phone: string, nonce: string) => Promise<TagResult>;
-  challenge: (phone: string, nonce: string) => Promise<ChallengeResult>;
+  lookup: (phone: string, salt: string) => Promise<LookupResult>;
+  tag: (phone: string, salt: string) => Promise<TagResult>;
+  challenge: (phone: string, salt: string) => Promise<ChallengeResult>;
   lockChallenge: (opts: EscrowArgs) => Promise<void>;
   pay: (opts: EscrowArgs) => Promise<void>;
   lock: (opts: EscrowArgs & { category: Category }) => Promise<void>;
@@ -52,9 +52,9 @@ export interface AppDeps {
 const defaultDeps: AppDeps = {
   wallet: freighter,
   fetchConfig: () => realFetchConfig(),
-  lookup: (phone, nonce) => realLookup(phone, nonce),
-  tag: (phone, nonce) => realTag(phone, nonce),
-  challenge: (phone, nonce) => realChallenge(phone, nonce),
+  lookup: (phone, salt) => realLookup(phone, salt),
+  tag: (phone, salt) => realTag(phone, salt),
+  challenge: (phone, salt) => realChallenge(phone, salt),
   lockChallenge: realLockChallenge,
   pay: realPay,
   lock: realLock,
@@ -227,20 +227,35 @@ export function App({ deps = defaultDeps }: { deps?: AppDeps }) {
     [deps],
   );
 
+  /** Çift tıklamada ikinci bir oturum (ve ikinci bir ödeme) başlamasın: salt hesaplaması asenkron. */
+  const starting = useRef(false);
+
   const start = async () => {
-    if (!check.ok || !address || mode === "earnings") return;
+    if (!check.ok || !address || mode === "earnings" || starting.current) return;
+    starting.current = true;
+    try {
+      await begin(check.e164, address, mode);
+    } finally {
+      starting.current = false;
+    }
+  };
+
+  const begin = async (e164: string, payer: string, m: Exclude<Mode, "earnings">) => {
     let cfg = config.current;
     if (!cfg) {
       try {
         cfg = config.current = await deps.fetchConfig();
       } catch {
-        setView({ name: "error", error: describeError(new ApiError("network", "unreachable"), mode === "check" ? "lookup" : mode === "challenge" ? "challenge" : "tag") });
+        setView({ name: "error", error: describeError(new ApiError("network", "unreachable"), m === "check" ? "lookup" : m === "challenge" ? "challenge" : "tag") });
         return;
       }
     }
-    session.current = { phone: check.e164, nonce: randomNonceHex(), paid: false };
-    sessionMeta.current = { mode, category };
-    await run(session.current, cfg, address, mode, category);
+    // Nonce numaraya ve rastgele bir salt'a bağlıdır; salt zincire yazılmaz (bkz. lib/nonce.ts).
+    const salt = randomSaltHex();
+    const s: Session = { phone: e164, salt, nonce: await deriveNonce(e164, salt), paid: false };
+    session.current = s;
+    sessionMeta.current = { mode: m, category };
+    await run(s, cfg, payer, m, category);
   };
 
   const reset = () => {

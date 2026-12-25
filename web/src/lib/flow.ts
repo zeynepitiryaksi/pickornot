@@ -2,17 +2,21 @@ import { ApiError } from "./api";
 import { PaymentError } from "./pay";
 import { WalletError } from "./wallet";
 
-/** Bir sorgunun ömrü boyunca aynı kalır: yeniden denemede aynı nonce kullanılır, tekrar ödenmez. */
+/**
+ * Bir sorgunun ömrü boyunca aynı kalır: yeniden denemede aynı salt (dolayısıyla aynı nonce)
+ * kullanılır, tekrar ödenmez. `nonce` zincire yazılır; `salt` yalnızca sunucuya gider.
+ */
 export interface Session {
   phone: string;
+  salt: string;
   nonce: string;
   paid: boolean;
 }
 
-/** `pay`: emanete para/depozito yatırır. `submit`: sunucuya numarayı ve nonce'u gönderir. */
+/** `pay`: emanete para/depozito yatırır (nonce ile). `submit`: sunucuya numarayı ve salt'ı gönderir; nonce'u sunucu hesaplar. */
 export interface FlowDeps<R> {
   pay(nonce: string): Promise<void>;
-  submit(phone: string, nonce: string): Promise<R>;
+  submit(phone: string, salt: string): Promise<R>;
   sleep(ms: number): Promise<void>;
 }
 
@@ -32,7 +36,7 @@ export async function runSession<R>(
   }
   for (let attempt = 0; ; attempt++) {
     try {
-      return await deps.submit(session.phone, session.nonce);
+      return await deps.submit(session.phone, session.salt);
     } catch (e) {
       const retryable = e instanceof ApiError && e.kind === "payment_not_found" && attempt < NOT_FOUND_RETRIES;
       if (!retryable) throw e;

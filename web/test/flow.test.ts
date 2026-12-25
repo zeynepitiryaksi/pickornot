@@ -5,7 +5,7 @@ import { PaymentError } from "../src/lib/pay";
 import { WalletError } from "../src/lib/wallet";
 
 const found = { status: "found", category: "Scam", labeledAt: 1 } as const;
-const mk = (): Session => ({ phone: "+905550001111", nonce: "n".repeat(64), paid: false });
+const mk = (): Session => ({ phone: "+905550001111", salt: "5a".repeat(32), nonce: "9c".repeat(32), paid: false });
 
 describe("runSession", () => {
   it("pays once, then looks up", async () => {
@@ -21,6 +21,25 @@ describe("runSession", () => {
     expect(order).toEqual(["pay", "lookup"]);
     expect(s.paid).toBe(true);
     expect(onPaid).toHaveBeenCalledOnce();
+  });
+
+  it("pays with the nonce but sends only phone and salt to the server", async () => {
+    const deps = { pay: vi.fn(async () => undefined), submit: vi.fn(async () => found), sleep: vi.fn() };
+    const s = mk();
+    await runSession(deps, s);
+    expect(deps.pay).toHaveBeenCalledWith(s.nonce);
+    expect(deps.submit).toHaveBeenCalledWith(s.phone, s.salt);
+    expect(deps.submit.mock.calls[0]).not.toContain(s.nonce);
+  });
+
+  it("retries with the same salt, so the server derives the same nonce", async () => {
+    const submit = vi.fn().mockRejectedValueOnce(new ApiError("chain_error", "x", 502)).mockResolvedValueOnce(found);
+    const deps = { pay: vi.fn(async () => undefined), submit, sleep: vi.fn() };
+    const s = mk();
+    await expect(runSession(deps, s)).rejects.toBeInstanceOf(ApiError);
+    await runSession(deps, s);
+    expect(deps.pay).toHaveBeenCalledTimes(1);
+    expect(submit.mock.calls[0][1]).toBe(submit.mock.calls[1][1]);
   });
 
   it("does not pay again on retry of a paid session", async () => {

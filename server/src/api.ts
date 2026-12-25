@@ -4,8 +4,8 @@ import rateLimit from "@fastify/rate-limit";
 import Fastify, { type FastifyInstance } from "fastify";
 import { ChainError, type Chain } from "./chain.js";
 import { InvalidPhoneError } from "./phone.js";
+import { InvalidSaltError } from "./nonce.js";
 import {
-  InvalidNonceError,
   PaymentAlreadyUsedError,
   PaymentNotFoundError,
   lookupNumber,
@@ -34,19 +34,24 @@ export interface AppOptions {
   trustProxy?: boolean;
 }
 
-const phoneNonceBodySchema = {
+/**
+ * Üç ücretli uç nokta da yalnızca { phone, salt } alır. Nonce istemciden gelmez:
+ * sunucu SHA256("pickornot:nonce:v1:" + E.164 + ":" + salt) ile kendisi hesaplar.
+ * Salt hiçbir zaman loglanmaz ve zincire yazılmaz.
+ */
+const phoneSaltBodySchema = {
   type: "object",
-  required: ["phone", "nonce"],
+  required: ["phone", "salt"],
   additionalProperties: false,
   properties: {
     phone: { type: "string", minLength: 8, maxLength: 32 },
-    nonce: { type: "string", pattern: "^[0-9a-fA-F]{64}$" },
+    salt: { type: "string", pattern: "^[0-9a-fA-F]{64}$" },
   },
 } as const;
 
 /**
  * HTTP API. Gizlilik kuralları:
- * - İstek gövdesi (telefon numarası) ASLA loglanmaz; yalnızca yöntem ve adres loglanır.
+ * - İstek gövdesi (telefon numarası ve salt) ASLA loglanmaz; yalnızca yöntem ve adres loglanır.
  * - Tek istekte tek numara; toplu sorgu ya da rehber yükleme yoktur.
  * - Etiketleyenin cüzdan adresi hiçbir yanıtta dönmez.
  */
@@ -82,8 +87,8 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
     if (err instanceof InvalidPhoneError) {
       return reply.code(400).send({ error: "invalid_phone", message: err.message });
     }
-    if (err instanceof InvalidNonceError) {
-      return reply.code(400).send({ error: "invalid_nonce", message: err.message });
+    if (err instanceof InvalidSaltError) {
+      return reply.code(400).send({ error: "invalid_salt", message: err.message });
     }
     if (err instanceof PaymentNotFoundError) {
       return reply.code(402).send({ error: "payment_not_found", message: err.message });
@@ -123,36 +128,36 @@ export async function buildApp(opts: AppOptions): Promise<FastifyInstance> {
   app.post(
     "/api/lookup",
     {
-      schema: { body: phoneNonceBodySchema },
+      schema: { body: phoneSaltBodySchema },
       config: { rateLimit: { max: opts.limits?.lookup ?? 10, timeWindow: "1 minute" } },
     },
     async (req) => {
-      const { phone, nonce } = req.body as { phone: string; nonce: string };
-      return lookupNumber({ chain: opts.chain, hmacSecret: opts.hmacSecret }, phone, nonce);
+      const { phone, salt } = req.body as { phone: string; salt: string };
+      return lookupNumber({ chain: opts.chain, hmacSecret: opts.hmacSecret }, phone, salt);
     },
   );
 
   app.post(
     "/api/tag",
     {
-      schema: { body: phoneNonceBodySchema },
+      schema: { body: phoneSaltBodySchema },
       config: { rateLimit: { max: opts.limits?.tag ?? 5, timeWindow: "1 minute" } },
     },
     async (req) => {
-      const { phone, nonce } = req.body as { phone: string; nonce: string };
-      return tagNumber({ chain: opts.chain, hmacSecret: opts.hmacSecret }, phone, nonce);
+      const { phone, salt } = req.body as { phone: string; salt: string };
+      return tagNumber({ chain: opts.chain, hmacSecret: opts.hmacSecret }, phone, salt);
     },
   );
 
   app.post(
     "/api/challenge",
     {
-      schema: { body: phoneNonceBodySchema },
+      schema: { body: phoneSaltBodySchema },
       config: { rateLimit: { max: opts.limits?.tag ?? 5, timeWindow: "1 minute" } },
     },
     async (req) => {
-      const { phone, nonce } = req.body as { phone: string; nonce: string };
-      return challengeNumber({ chain: opts.chain, hmacSecret: opts.hmacSecret }, phone, nonce);
+      const { phone, salt } = req.body as { phone: string; salt: string };
+      return challengeNumber({ chain: opts.chain, hmacSecret: opts.hmacSecret }, phone, salt);
     },
   );
 

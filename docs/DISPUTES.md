@@ -36,8 +36,9 @@ Web: Earnings sekmesindeki "Your deposits" kartı.
 
 `challenge(challenger, key)` de anahtar ister. Tarayıcıdan şu yol kullanılır (etiket eklemeyle aynı model):
 
-1. İtiraz eden `submit_challenge(challenger, nonce)` çağırır: teminat (depozito kadar) emanete kilitlenir. Numara yok.
-2. Web `POST /api/challenge {phone, nonce}` gönderir. Sunucu teminatı zincirden doğrular, HMAC anahtarını üretir, admin olarak `settle_challenge(nonce, key)` çağırır:
+1. İtiraz eden `submit_challenge(challenger, nonce)` çağırır: teminat (depozito kadar) emanete kilitlenir. Numara yok;
+   `nonce = SHA256("pickornot:nonce:v1:" + E.164 + ":" + salt)` (salt'ı yalnızca itiraz eden ve sunucu bilir).
+2. Web `POST /api/challenge {phone, salt}` gönderir. Sunucu nonce'u kendisi türetir, teminatı zincirden doğrular, HMAC anahtarını üretir, admin olarak `settle_challenge(nonce, key)` çağırır:
    - Etiket aktif, itiraz eden etiketleyen değil, süre dolmamış: etiket `Challenged` olur → `{status:"challenged"}`.
    - Aksi halde (etiket yok / aktif değil / kendi etiketi / süre doldu): teminat iade → `{status:"not_challengeable", refunded:true}`.
 3. Hakem kararı HTTP'ye AÇIK DEĞİL; yönetici kendi bilgisayarında çalıştırır:

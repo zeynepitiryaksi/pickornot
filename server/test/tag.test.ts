@@ -2,13 +2,16 @@ import { Account, Address, Keypair, Networks, StrKey, nativeToScVal, xdr } from 
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp } from "../src/api.js";
 import { ChainError, createChain, parseTagRecord, type Chain, type RpcLike, type TagRecord } from "../src/chain.js";
-import { InvalidPhoneError } from "../src/phone.js";
+import { InvalidSaltError, deriveNonce } from "../src/nonce.js";
+import { InvalidPhoneError, normalizePhone } from "../src/phone.js";
 import { phoneKey } from "../src/phoneKey.js";
-import { InvalidNonceError, PaymentAlreadyUsedError, PaymentNotFoundError, tagNumber } from "../src/service.js";
+import { PaymentAlreadyUsedError, PaymentNotFoundError, tagNumber } from "../src/service.js";
 
 const SECRET = Buffer.from("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "hex");
 const PHONE = "+90 555 000 11 11";
-const NONCE = "ef".repeat(32);
+const NONCE = "ef".repeat(32); // zincir istemcisi testlerinde düz değer
+const SALT = "12".repeat(32);
+const DERIVED = deriveNonce(normalizePhone("+90 555 000 11 11"), SALT);
 const KEY = "01".repeat(32);
 const admin = Keypair.random();
 const taggerG = Keypair.random().publicKey();
@@ -135,50 +138,50 @@ function fakeChain(over: Partial<Chain> = {}) {
 describe("tagNumber", () => {
   it("depozito emanetteyse etiketi yazar; kategori ve adres DÖNMEZ", async () => {
     const chain = fakeChain();
-    const res = await tagNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE);
+    const res = await tagNumber({ chain, hmacSecret: SECRET }, PHONE, SALT);
     expect(res).toEqual({ status: "added" });
     expect(JSON.stringify(res)).not.toMatch(/GTAGGER|Scam/);
   });
 
   it("zincire doğru HMAC anahtarıyla gider (ham numara değil)", async () => {
     const chain = fakeChain();
-    await tagNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE);
-    expect(chain.settleLabel).toHaveBeenCalledWith(NONCE, phoneKey(SECRET, PHONE));
+    await tagNumber({ chain, hmacSecret: SECRET }, PHONE, SALT);
+    expect(chain.settleLabel).toHaveBeenCalledWith(DERIVED, phoneKey(SECRET, PHONE));
   });
 
   it("numara zaten etiketliyse 'already_labeled, iade edildi' döner", async () => {
     const chain = fakeChain({ settleLabel: vi.fn(async () => ({ txHash: "tx2", applied: false })) });
-    const res = await tagNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE);
+    const res = await tagNumber({ chain, hmacSecret: SECRET }, PHONE, SALT);
     expect(res).toEqual({ status: "already_labeled", refunded: true });
   });
 
   it("depozito yoksa reddeder ve sonuçlandırmaya girmez", async () => {
     const chain = fakeChain({ getTag: vi.fn(async () => null) });
-    await expect(tagNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE)).rejects.toThrow(PaymentNotFoundError);
+    await expect(tagNumber({ chain, hmacSecret: SECRET }, PHONE, SALT)).rejects.toThrow(PaymentNotFoundError);
     expect(chain.settleLabel).not.toHaveBeenCalled();
   });
 
   it.each(["Applied", "Refunded"] as const)("başvuru zaten %s ise reddeder", async (status) => {
     const chain = fakeChain({ getTag: vi.fn(async () => ({ ...openTag, status })) });
-    await expect(tagNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE)).rejects.toThrow(PaymentAlreadyUsedError);
+    await expect(tagNumber({ chain, hmacSecret: SECRET }, PHONE, SALT)).rejects.toThrow(PaymentAlreadyUsedError);
     expect(chain.settleLabel).not.toHaveBeenCalled();
   });
 
-  it("geçersiz numarada ya da nonce'ta zincire hiç gitmez", async () => {
+  it("geçersiz numarada ya da salt'ta zincire hiç gitmez", async () => {
     const chain = fakeChain();
-    await expect(tagNumber({ chain, hmacSecret: SECRET }, "05550001111", NONCE)).rejects.toThrow(InvalidPhoneError);
-    await expect(tagNumber({ chain, hmacSecret: SECRET }, PHONE, "kısa")).rejects.toThrow(InvalidNonceError);
+    await expect(tagNumber({ chain, hmacSecret: SECRET }, "05550001111", SALT)).rejects.toThrow(InvalidPhoneError);
+    await expect(tagNumber({ chain, hmacSecret: SECRET }, PHONE, "kısa")).rejects.toThrow(InvalidSaltError);
     expect(chain.getTag).not.toHaveBeenCalled();
   });
 
-  it("hata sonrası kilit açılır; aynı nonce ile yeniden denenebilir", async () => {
+  it("hata sonrası kilit açılır; aynı salt ile yeniden denenebilir", async () => {
     const settle = vi
       .fn()
       .mockRejectedValueOnce(new Error("ağ hatası"))
       .mockResolvedValueOnce({ txHash: "tx3", applied: true });
     const chain = fakeChain({ settleLabel: settle });
-    await expect(tagNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE)).rejects.toThrow("ağ hatası");
-    await expect(tagNumber({ chain, hmacSecret: SECRET }, PHONE, NONCE)).resolves.toEqual({ status: "added" });
+    await expect(tagNumber({ chain, hmacSecret: SECRET }, PHONE, SALT)).rejects.toThrow("ağ hatası");
+    await expect(tagNumber({ chain, hmacSecret: SECRET }, PHONE, SALT)).resolves.toEqual({ status: "added" });
   });
 });
 
@@ -203,34 +206,34 @@ const post = (app: Awaited<ReturnType<typeof makeApp>>, payload: unknown) =>
 
 describe("POST /api/tag", () => {
   it("200 added", async () => {
-    const res = await post(await makeApp(), { phone: PHONE, nonce: NONCE });
+    const res = await post(await makeApp(), { phone: PHONE, salt: SALT });
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ status: "added" });
   });
 
   it("200 already_labeled", async () => {
     const chain = fakeChain({ settleLabel: vi.fn(async () => ({ txHash: "t", applied: false })) });
-    const res = await post(await makeApp(chain), { phone: PHONE, nonce: NONCE });
+    const res = await post(await makeApp(chain), { phone: PHONE, salt: SALT });
     expect(res.json()).toEqual({ status: "already_labeled", refunded: true });
   });
 
   it("402 depozito yok, 409 zaten kullanılmış", async () => {
-    const none = await post(await makeApp(fakeChain({ getTag: vi.fn(async () => null) })), { phone: PHONE, nonce: NONCE });
+    const none = await post(await makeApp(fakeChain({ getTag: vi.fn(async () => null) })), { phone: PHONE, salt: SALT });
     expect(none.statusCode).toBe(402);
     expect(none.json().error).toBe("payment_not_found");
 
     const used = await post(
       await makeApp(fakeChain({ getTag: vi.fn(async () => ({ ...openTag, status: "Applied" as const })) })),
-      { phone: PHONE, nonce: NONCE },
+      { phone: PHONE, salt: SALT },
     );
     expect(used.statusCode).toBe(409);
   });
 
   it("400 geçersiz numara / nonce / fazladan alan", async () => {
     const app = await makeApp();
-    expect((await post(app, { phone: "05550001111", nonce: NONCE })).json().error).toBe("invalid_phone");
-    expect((await post(app, { phone: PHONE, nonce: "zz" })).json().error).toBe("invalid_request");
-    expect((await post(app, { phone: PHONE, nonce: NONCE, category: "Scam" })).statusCode).toBe(400);
+    expect((await post(app, { phone: "05550001111", salt: SALT })).json().error).toBe("invalid_phone");
+    expect((await post(app, { phone: PHONE, salt: "zz" })).json().error).toBe("invalid_request");
+    expect((await post(app, { phone: PHONE, salt: SALT, category: "Scam" })).statusCode).toBe(400);
   });
 
   it("502 zincir hatası", async () => {
@@ -239,15 +242,15 @@ describe("POST /api/tag", () => {
         throw new ChainError("boom", "txh");
       }),
     });
-    const res = await post(await makeApp(chain), { phone: PHONE, nonce: NONCE });
+    const res = await post(await makeApp(chain), { phone: PHONE, salt: SALT });
     expect(res.statusCode).toBe(502);
     expect(res.json().error).toBe("chain_error");
   });
 
   it("dakikada en fazla 5 istek (varsayılan); aşılınca 429", async () => {
     const app = await makeApp(fakeChain(), { tag: 2 });
-    expect((await post(app, { phone: PHONE, nonce: NONCE })).statusCode).toBe(200);
-    expect((await post(app, { phone: PHONE, nonce: "aa".repeat(32) })).statusCode).toBe(200);
-    expect((await post(app, { phone: PHONE, nonce: "bb".repeat(32) })).statusCode).toBe(429);
+    expect((await post(app, { phone: PHONE, salt: SALT })).statusCode).toBe(200);
+    expect((await post(app, { phone: PHONE, salt: "aa".repeat(32) })).statusCode).toBe(200);
+    expect((await post(app, { phone: PHONE, salt: "bb".repeat(32) })).statusCode).toBe(429);
   });
 });

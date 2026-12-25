@@ -1,0 +1,81 @@
+{
+  "description": "Shared test vector for the PickOrNot payment nonce. Server and web tests must both reproduce every value here.",
+  "format": "nonce = hex(SHA256(domain + e164 + ':' + salt)); salt is 32 random bytes as 64 lowercase hex characters; e164 is the normalized number, '+' followed by digits.",
+  "domain": "pickornot:nonce:v1:",
+  "vectors": [
+    {
+      "name": "tr-mobile",
+      "e164": "+905550001111",
+      "salt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "nonce": "ab36bbda2db4e0677b9decc4e686314b8a3f761ce275813f90b38fbd4f9d3af2"
+    },
+    {
+      "name": "us-fictional",
+      "e164": "+12025550123",
+      "salt": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "nonce": "3ef1d7617ae26211c345940c13b9840cc9d3952c2c894c2179a43447c90d6f17"
+    },
+    {
+      "name": "uk-mobile",
+      "e164": "+447700900123",
+      "salt": "abababababababababababababababababababababababababababababababab",
+      "nonce": "59296d2929b688bac16a72f87b293c0ec8dfb3e90f25008ad1991a650dc6c3df"
+    },
+    {
+      "name": "same-number-other-salt",
+      "e164": "+905550001111",
+      "salt": "ffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffffff",
+      "nonce": "65e645a660bee697a68ededf24b48c811f21aca60869ca313844bccab193bf82"
+    },
+    {
+      "name": "other-number-same-salt",
+      "e164": "+905550001112",
+      "salt": "000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f",
+      "nonce": "4259aa20e3fcdb3e047c21d7eb1651eb51077aa021df54e577f6477efe8caddd"
+    }
+  ],
+  "equivalentInputs": [
+    {
+      "e164": "+905550001111",
+      "server": [
+        "+905550001111",
+        "+90 555 000 11 11",
+        "+90 (555) 000-11-11",
+        "+90.555.000.11.11",
+        "  +90 555 000 11 11  "
+      ],
+      "web": [
+        {
+          "dial": "90",
+          "national": "555 000 11 11"
+        },
+        {
+          "dial": "90",
+          "national": "0555 000 11 11"
+        },
+        {
+          "dial": "90",
+          "national": "(0555) 000-11-11"
+        }
+      ]
+    },
+    {
+      "e164": "+12025550123",
+      "server": [
+        "+1 202 555 0123",
+        "+1 (202) 555-0123",
+        "+1.202.555.0123"
+      ],
+      "web": [
+        {
+          "dial": "1",
+          "national": "202 555 0123"
+        },
+        {
+          "dial": "1",
+          "national": "(202) 555-0123"
+        }
+      ]
+    }
+  ]
+}

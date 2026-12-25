@@ -1,8 +1,9 @@
-import { render, screen, waitFor } from "@testing-library/react";
+import { fireEvent, render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { App, type AppDeps } from "../src/App";
 import { ApiError } from "../src/lib/api";
+import { deriveNonce } from "../src/lib/nonce";
 import { PaymentError } from "../src/lib/pay";
 import { WalletError } from "../src/lib/wallet";
 
@@ -74,7 +75,28 @@ describe("App", () => {
     const payArgs = vi.mocked(deps.pay).mock.calls[0][0];
     expect(payArgs.address).toBe(ADDRESS);
     expect(payArgs.nonceHex).toMatch(/^[0-9a-f]{64}$/);
-    expect(deps.lookup).toHaveBeenCalledWith("+905550001111", payArgs.nonceHex);
+
+    // Zincire nonce gider; sunucuya numara ve SALT gider, nonce gitmez.
+    const [phone, salt] = vi.mocked(deps.lookup).mock.calls[0];
+    expect(phone).toBe("+905550001111");
+    expect(salt).toMatch(/^[0-9a-f]{64}$/);
+    expect(salt).not.toBe(payArgs.nonceHex);
+    expect(await deriveNonce("+905550001111", salt)).toBe(payArgs.nonceHex);
+    // Salt cüzdana/zincire giden hiçbir çağrıda yok.
+    expect(JSON.stringify(vi.mocked(deps.pay).mock.calls)).not.toContain(salt);
+  });
+
+  it("does not start a second payment when the button is clicked twice quickly", async () => {
+    const user = userEvent.setup();
+    const deps = makeDeps();
+    render(<App deps={deps} />);
+    await connectAndType(user);
+    const button = screen.getByRole("button", { name: "Check number" });
+    fireEvent.click(button);
+    fireEvent.click(button);
+    await screen.findByRole("heading", { name: "Scam" });
+    expect(deps.pay).toHaveBeenCalledTimes(1);
+    expect(deps.lookup).toHaveBeenCalledTimes(1);
   });
 
   it("shows 'no record' with the refund line", async () => {
@@ -97,7 +119,7 @@ describe("App", () => {
     expect(screen.getByLabelText("Phone number")).toHaveValue("");
   });
 
-  it("uses a fresh nonce for every lookup", async () => {
+  it("uses a fresh salt and nonce for every lookup", async () => {
     const user = userEvent.setup();
     const deps = makeDeps();
     render(<App deps={deps} />);
@@ -110,6 +132,8 @@ describe("App", () => {
     const nonces = vi.mocked(deps.pay).mock.calls.map((c) => c[0].nonceHex);
     expect(nonces).toHaveLength(2);
     expect(nonces[0]).not.toBe(nonces[1]);
+    const salts = vi.mocked(deps.lookup).mock.calls.map((c) => c[1]);
+    expect(salts[0]).not.toBe(salts[1]);
   });
 
   it("disables retry with a countdown after a rate limit", async () => {
@@ -127,7 +151,7 @@ describe("App", () => {
     expect(screen.getByRole("button", { name: /Try again in \d+s/ })).toBeDisabled();
   });
 
-  it("retry after a transient chain error reuses the paid nonce", async () => {
+  it("retry after a transient chain error reuses the paid nonce and salt", async () => {
     const user = userEvent.setup();
     const lookup = vi
       .fn()
@@ -235,7 +259,9 @@ describe("App", () => {
       const args = vi.mocked(deps.lock).mock.calls[0][0];
       expect(args.category).toBe("Spam");
       expect(args.address).toBe(ADDRESS);
-      expect(deps.tag).toHaveBeenCalledWith("+905550001111", args.nonceHex);
+      const [, tagSalt] = vi.mocked(deps.tag).mock.calls[0];
+      expect(deps.tag).toHaveBeenCalledWith("+905550001111", tagSalt);
+      expect(await deriveNonce("+905550001111", tagSalt)).toBe(args.nonceHex);
       expect(deps.pay).not.toHaveBeenCalled();
       expect(deps.lookup).not.toHaveBeenCalled();
     });
@@ -466,7 +492,7 @@ describe("App", () => {
       expect(deps.challenge).not.toHaveBeenCalled();
     });
 
-    it("retries with the same nonce without locking twice", async () => {
+    it("retries with the same salt without locking twice", async () => {
       const challenge = vi
         .fn()
         .mockRejectedValueOnce(new ApiError("chain_error", "x"))

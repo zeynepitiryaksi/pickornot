@@ -1,17 +1,12 @@
 import type { Category, Chain } from "./chain.js";
-import { phoneKey } from "./phoneKey.js";
+import { deriveNonce, parseSalt } from "./nonce.js";
+import { normalizePhone } from "./phone.js";
+import { phoneKeyFromE164 } from "./phoneKey.js";
 
-export class InvalidNonceError extends Error {
-  constructor() {
-    super("nonce 64 karakterlik hex olmalı.");
-    this.name = "InvalidNonceError";
-  }
-}
-
-/** Bu nonce için zincirde emanet yok: ödeme yapılmamış. */
+/** Bu numara ve salt için zincirde emanet yok: ödeme yapılmamış (ya da başka bir numara/salt ile yapılmış). */
 export class PaymentNotFoundError extends Error {
   constructor() {
-    super("Bu nonce için ödeme bulunamadı.");
+    super("Bu numara için ödeme bulunamadı.");
     this.name = "PaymentNotFoundError";
   }
 }
@@ -37,6 +32,18 @@ export interface LookupDeps {
   hmacSecret: Buffer;
 }
 
+/**
+ * Numara ve salt'tan hem zincirdeki HMAC anahtarını hem de emanet nonce'unu üretir.
+ * Nonce istemciden ALINMAZ: sunucu kendisi hesaplar, böylece bir ödeme yalnızca
+ * ödemeyi yapanın numara ve salt'ıyla kullanılabilir.
+ * Doğrulama sırası: önce numara, sonra salt; geçersizse zincire hiç gidilmez.
+ */
+function prepare(deps: LookupDeps, phoneInput: string, saltInput: unknown): { key: string; nonce: string } {
+  const e164 = normalizePhone(phoneInput);
+  const salt = parseSalt(saltInput);
+  return { key: phoneKeyFromE164(deps.hmacSecret, e164), nonce: deriveNonce(e164, salt) };
+}
+
 /** Aynı nonce'u aynı anda iki istek işlemesin diye (süreç içi kilit). */
 const inFlight = new Set<string>();
 
@@ -47,12 +54,10 @@ const inFlight = new Set<string>();
 export async function lookupNumber(
   deps: LookupDeps,
   phoneInput: string,
-  nonceInput: string,
+  saltInput: string,
 ): Promise<LookupResult> {
   // 1) Girdi doğrulama: geçersizse zincire hiç gidilmez.
-  const key = phoneKey(deps.hmacSecret, phoneInput);
-  if (!/^[0-9a-fA-F]{64}$/.test(nonceInput)) throw new InvalidNonceError();
-  const nonce = nonceInput.toLowerCase();
+  const { key, nonce } = prepare(deps, phoneInput, saltInput);
 
   if (inFlight.has(nonce)) throw new PaymentAlreadyUsedError();
   inFlight.add(nonce);
@@ -87,11 +92,9 @@ const tagInFlight = new Set<string>();
 export async function tagNumber(
   deps: LookupDeps,
   phoneInput: string,
-  nonceInput: string,
+  saltInput: string,
 ): Promise<TagResult> {
-  const key = phoneKey(deps.hmacSecret, phoneInput);
-  if (!/^[0-9a-fA-F]{64}$/.test(nonceInput)) throw new InvalidNonceError();
-  const nonce = nonceInput.toLowerCase();
+  const { key, nonce } = prepare(deps, phoneInput, saltInput);
 
   if (tagInFlight.has(nonce)) throw new PaymentAlreadyUsedError();
   tagInFlight.add(nonce);
@@ -122,11 +125,9 @@ const challengeInFlight = new Set<string>();
 export async function challengeNumber(
   deps: LookupDeps,
   phoneInput: string,
-  nonceInput: string,
+  saltInput: string,
 ): Promise<ChallengeResult> {
-  const key = phoneKey(deps.hmacSecret, phoneInput);
-  if (!/^[0-9a-fA-F]{64}$/.test(nonceInput)) throw new InvalidNonceError();
-  const nonce = nonceInput.toLowerCase();
+  const { key, nonce } = prepare(deps, phoneInput, saltInput);
 
   if (challengeInFlight.has(nonce)) throw new PaymentAlreadyUsedError();
   challengeInFlight.add(nonce);
@@ -148,5 +149,5 @@ export async function resolveNumber(
   phoneInput: string,
   labelIsUnfair: boolean,
 ): Promise<{ txHash: string }> {
-  return deps.chain.resolveChallenge(phoneKey(deps.hmacSecret, phoneInput), labelIsUnfair);
+  return deps.chain.resolveChallenge(phoneKeyFromE164(deps.hmacSecret, normalizePhone(phoneInput)), labelIsUnfair);
 }

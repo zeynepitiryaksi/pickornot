@@ -15,7 +15,7 @@ describe("lookup", () => {
     const [url, init] = f.mock.calls[0];
     expect(url).toBe("/api/lookup");
     expect(init.method).toBe("POST");
-    expect(JSON.parse(init.body)).toEqual({ phone: "+905550001111", nonce: "a".repeat(64) });
+    expect(JSON.parse(init.body)).toEqual({ phone: "+905550001111", salt: "a".repeat(64) });
   });
   it("returns not_found", async () => {
     await expect(lookup("+1", "n", json(200, { status: "not_found", refunded: true }), "")).resolves.toEqual({
@@ -57,13 +57,31 @@ describe("fetchConfig", () => {
   });
 });
 
+describe("request body", () => {
+  it.each([
+    ["lookup", lookup, { status: "not_found", refunded: true }],
+    ["tag", tag, { status: "added" }],
+    ["challenge", challenge, { status: "challenged" }],
+  ] as const)("%s sends { phone, salt } and never a nonce", async (_n, fn, reply) => {
+    const f = json(200, reply);
+    await fn("+905550001111", "c".repeat(64), f, "");
+    const body = JSON.parse(f.mock.calls[0][1].body);
+    expect(Object.keys(body).sort()).toEqual(["phone", "salt"]);
+  });
+
+  it("maps invalid_salt from the server", async () => {
+    const f = json(400, { error: "invalid_salt", message: "x" });
+    await expect(lookup("+905550001111", "zz", f, "")).rejects.toMatchObject({ kind: "invalid_salt", status: 400 });
+  });
+});
+
 describe("tag", () => {
-  it("returns added and sends only phone and nonce", async () => {
+  it("returns added and sends only phone and salt", async () => {
     const f = json(200, { status: "added" });
     await expect(tag("+905550001111", "a".repeat(64), f, "")).resolves.toEqual({ status: "added" });
     const [url, init] = f.mock.calls[0];
     expect(url).toBe("/api/tag");
-    expect(JSON.parse(init.body)).toEqual({ phone: "+905550001111", nonce: "a".repeat(64) });
+    expect(JSON.parse(init.body)).toEqual({ phone: "+905550001111", salt: "a".repeat(64) });
   });
   it("returns already_labeled", async () => {
     await expect(tag("+1", "n", json(200, { status: "already_labeled", refunded: true }), "")).resolves.toEqual({

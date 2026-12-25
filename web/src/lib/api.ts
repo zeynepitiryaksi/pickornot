@@ -17,7 +17,7 @@ export type ChallengeResult = { status: "challenged" } | { status: "not_challeng
 
 export type ApiErrorKind =
   | "invalid_phone"
-  | "invalid_nonce"
+  | "invalid_salt"
   | "payment_not_found"
   | "payment_already_used"
   | "rate_limited"
@@ -40,7 +40,7 @@ type Fetch = typeof fetch;
 
 const KNOWN: ApiErrorKind[] = [
   "invalid_phone",
-  "invalid_nonce",
+  "invalid_salt",
   "payment_not_found",
   "payment_already_used",
   "rate_limited",
@@ -88,10 +88,10 @@ export async function fetchConfig(f: Fetch = fetch, base = API_BASE): Promise<Pu
   return { network: b.network ?? "testnet", contractId: b.contractId, rpcUrl: b.rpcUrl, networkPassphrase: b.networkPassphrase };
 }
 
-export async function lookup(phone: string, nonce: string, f: Fetch = fetch, base = API_BASE): Promise<LookupResult> {
+export async function lookup(phone: string, salt: string, f: Fetch = fetch, base = API_BASE): Promise<LookupResult> {
   const b = (await request(
     "/api/lookup",
-    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ phone, nonce }) },
+    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ phone, salt }) },
     f,
     base,
   )) as { status?: string; category?: string; labeledAt?: number } | null;
@@ -103,10 +103,10 @@ export async function lookup(phone: string, nonce: string, f: Fetch = fetch, bas
   throw new ApiError("unknown", "Server sent an unexpected answer.");
 }
 
-export async function tag(phone: string, nonce: string, f: Fetch = fetch, base = API_BASE): Promise<TagResult> {
+export async function tag(phone: string, salt: string, f: Fetch = fetch, base = API_BASE): Promise<TagResult> {
   const b = (await request(
     "/api/tag",
-    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ phone, nonce }) },
+    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ phone, salt }) },
     f,
     base,
   )) as { status?: string } | null;
@@ -116,10 +116,10 @@ export async function tag(phone: string, nonce: string, f: Fetch = fetch, base =
   throw new ApiError("unknown", "Server sent an unexpected answer.");
 }
 
-export async function challenge(phone: string, nonce: string, f: Fetch = fetch, base = API_BASE): Promise<ChallengeResult> {
+export async function challenge(phone: string, salt: string, f: Fetch = fetch, base = API_BASE): Promise<ChallengeResult> {
   const b = (await request(
     "/api/challenge",
-    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ phone, nonce }) },
+    { method: "POST", headers: { "content-type": "application/json" }, body: JSON.stringify({ phone, salt }) },
     f,
     base,
   )) as { status?: string } | null;

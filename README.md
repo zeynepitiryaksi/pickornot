@@ -79,10 +79,11 @@ Wrong reports cost the tagger their deposit. False challenges cost the challenge
 
 ## Privacy by design
 
-- **No phone number and no plain hash is ever written on chain.** The chain only stores `HMAC-SHA256(secret, "pickornot:v1:" + E.164 number)`. The secret lives only on the server, so nobody can rebuild a number from chain data or enumerate numbers on chain.
+- **No phone number and no plain hash is ever written on chain.** The chain only stores `HMAC-SHA256(secret, "pickornot:v1:" + E.164 number)` and, for payments, a one-time `nonce = SHA-256("pickornot:nonce:v1:" + E.164 + ":" + salt)` that hides the number behind a random 32-byte salt. The HMAC secret lives only on the server, so nobody can rebuild a number from chain data or enumerate numbers on chain.
 - **No contact lists are collected**, and the app never reads the device address book.
 - **No individuals' names or identities are tagged.** Only categories (`Scam`, `Spam`) for numbers. There is no name lookup of private people.
 - **Result before payment is impossible.** The server verifies the escrowed payment on chain first, and a payment can never be reused.
+- **A payment is bound to the number it was made for.** The nonce on chain is derived from the number and a random salt that only the payer's browser and the server see. Someone watching the chain cannot use another person's open escrow for their own number (see `docs/PAYMENT_FLOW.md`).
 - Tagger addresses are never returned to people who look a number up.
 
 ## How it works
@@ -94,15 +95,18 @@ The same flow as plain text:
 ```
  Browser (React + Freighter)          Server (Node + TypeScript)            Soroban contract
  ───────────────────────────          ──────────────────────────           ──────────────────
- 1. query(payer, nonce)      ───────────────────────────────────────────▶  fee held in escrow
- 2. POST /api/lookup {phone, nonce} ─▶ checks escrow on chain
+ 1. salt  = 32 random bytes
+    nonce = SHA256("pickornot:nonce:v1:" + phone + ":" + salt)
+    query(payer, nonce)      ───────────────────────────────────────────▶  fee held in escrow
+ 2. POST /api/lookup {phone, salt} ─▶ nonce = same formula (server side)
+                                       checks escrow for that nonce on chain
                                        key = HMAC(secret, phone)
                                        settle_query(nonce, key) ─────────▶  label found:  80% tagger / 20% platform
                                                                             no label:     fee refunded
  3. ◀── { found, category } or { not_found, refunded }
 ```
 
-The browser never learns the HMAC key, so the paywall cannot be bypassed by calling the contract directly. Reporting (`submit_label` → `/api/tag` → `settle_label`) and challenging (`submit_challenge` → `/api/challenge` → `settle_challenge`) use the same escrow-then-settle pattern: the user locks money first, the server then applies it using the key.
+The browser never receives the HMAC key from the API. Reporting (`submit_label` → `/api/tag` → `settle_label`) and challenging (`submit_challenge` → `/api/challenge` → `settle_challenge`) use the same escrow-then-settle pattern: the user locks money first, the server then applies it using the key.
 
 Disputes are decided by the referee (a single admin account in v1) with a command-line tool that is deliberately **not** exposed over HTTP.
 
@@ -203,6 +207,8 @@ npm run resolve -- "+905550001111" fair     # report stands: challenger deposit 
 - "Burned" deposits are not destroyed: half goes to the challenger, half to the platform.
 - If the server fails to answer after a payment is confirmed, the fee can be charged without a result being shown. This is documented in `docs/API.md`.
 - Whether a number is reported once or many times is public information on chain (as an HMAC key), and the lookup endpoint is rate limited. It is not a full defence against someone willing to pay to probe numbers.
+- **The HMAC key becomes visible on chain after a settlement.** The server passes it as a parameter of `settle_query`, `settle_label` and `settle_challenge`, so anyone reading the chain can see the key of every number that has already been queried or reported, and can call the public `get_label(key)` for free. The paywall therefore protects numbers nobody has looked up yet, not numbers that were already settled. The key reveals no phone number, but it does reveal the label of that number. Closing this needs a contract change (for example a server-signed result), which is out of scope for v1.
+- **Deploy web and server together.** Lookups, reports and challenges now send `{phone, salt}` instead of `{phone, nonce}`. An old web build against the new server (or the reverse) gets `400 invalid_request`. Redeploy both Vercel projects from the same commit.
 
 ## Out of scope
 

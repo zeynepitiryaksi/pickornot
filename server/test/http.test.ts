@@ -2,10 +2,13 @@ import { Writable } from "node:stream";
 import { afterEach, describe, expect, it, vi } from "vitest";
 import { buildApp, type AppOptions } from "../src/api.js";
 import { ChainError, type Chain, type Label, type QueryRecord } from "../src/chain.js";
+import { deriveNonce } from "../src/nonce.js";
+import { normalizePhone } from "../src/phone.js";
 
 const SECRET = Buffer.from("000102030405060708090a0b0c0d0e0f101112131415161718191a1b1c1d1e1f", "hex");
 const PHONE = "+90 555 000 11 11";
-const NONCE = "cd".repeat(32);
+const SALT = "cd".repeat(32);
+const NONCE = deriveNonce(normalizePhone(PHONE), SALT);
 const ORIGIN = "http://localhost:5173";
 
 const open: QueryRecord = { payer: "GPAYER", amount: 1_000_000n, status: "Open" };
@@ -75,7 +78,7 @@ describe("GET /health ve /api/config", () => {
 describe("POST /api/lookup", () => {
   it("ödeme açık ve kayıt varsa sonucu döner; etiketleyen adresi YOK", async () => {
     const { app } = await makeApp();
-    const res = await post(app, { phone: PHONE, nonce: NONCE });
+    const res = await post(app, { phone: PHONE, salt: SALT });
 
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ status: "found", category: "Scam", labeledAt: 1_700_000_000 });
@@ -85,7 +88,7 @@ describe("POST /api/lookup", () => {
   it("kayıt yoksa 200 ve not_found/refunded döner", async () => {
     const chain = fakeChain({ settleQuery: vi.fn(async () => ({ txHash: "t", label: null })) });
     const { app } = await makeApp({ chain });
-    const res = await post(app, { phone: PHONE, nonce: NONCE });
+    const res = await post(app, { phone: PHONE, salt: SALT });
 
     expect(res.statusCode).toBe(200);
     expect(res.json()).toEqual({ status: "not_found", refunded: true });
@@ -94,7 +97,7 @@ describe("POST /api/lookup", () => {
   it("ödeme yoksa 402 döner ve çözme yapılmaz", async () => {
     const chain = fakeChain({ getQuery: vi.fn(async () => null) });
     const { app } = await makeApp({ chain });
-    const res = await post(app, { phone: PHONE, nonce: NONCE });
+    const res = await post(app, { phone: PHONE, salt: SALT });
 
     expect(res.statusCode).toBe(402);
     expect(res.json().error).toBe("payment_not_found");
@@ -104,7 +107,7 @@ describe("POST /api/lookup", () => {
   it("ödeme zaten kullanılmışsa 409 döner", async () => {
     const chain = fakeChain({ getQuery: vi.fn(async () => ({ ...open, status: "Charged" as const })) });
     const { app } = await makeApp({ chain });
-    const res = await post(app, { phone: PHONE, nonce: NONCE });
+    const res = await post(app, { phone: PHONE, salt: SALT });
 
     expect(res.statusCode).toBe(409);
     expect(res.json().error).toBe("payment_already_used");
@@ -112,7 +115,7 @@ describe("POST /api/lookup", () => {
 
   it("geçersiz numarada 400 döner ve zincire gitmez", async () => {
     const { app, chain } = await makeApp();
-    const res = await post(app, { phone: "05550001111", nonce: NONCE });
+    const res = await post(app, { phone: "05550001111", salt: SALT });
 
     expect(res.statusCode).toBe(400);
     expect(res.json().error).toBe("invalid_phone");
@@ -120,11 +123,13 @@ describe("POST /api/lookup", () => {
   });
 
   it.each([
-    ["eksik alan", { phone: PHONE }],
-    ["kısa nonce", { phone: PHONE, nonce: "abc" }],
-    ["fazladan alan", { phone: PHONE, nonce: NONCE, extra: 1 }],
-    ["metin olmayan numara", { phone: 905550001111, nonce: NONCE }],
-    ["çok uzun numara", { phone: "+" + "9".repeat(40), nonce: NONCE }],
+    ["eksik alan (salt yok)", { phone: PHONE }],
+    ["kısa salt", { phone: PHONE, salt: "abc" }],
+    ["eski biçim: nonce istemciden alınmaz", { phone: PHONE, nonce: NONCE }],
+    ["hem nonce hem salt", { phone: PHONE, nonce: NONCE, salt: SALT }],
+    ["fazladan alan", { phone: PHONE, salt: SALT, extra: 1 }],
+    ["metin olmayan numara", { phone: 905550001111, salt: SALT }],
+    ["çok uzun numara", { phone: "+" + "9".repeat(40), salt: SALT }],
   ])("biçimi bozuk istekte 400 döner: %s", async (_name, body) => {
     const { app, chain } = await makeApp();
     const res = await post(app, body);
@@ -141,7 +146,7 @@ describe("POST /api/lookup", () => {
       }),
     });
     const { app } = await makeApp({ chain });
-    const res = await post(app, { phone: PHONE, nonce: NONCE });
+    const res = await post(app, { phone: PHONE, salt: SALT });
 
     expect(res.statusCode).toBe(502);
     expect(res.json().error).toBe("chain_error");
@@ -156,7 +161,7 @@ describe("POST /api/lookup", () => {
       }),
     });
     const { app } = await makeApp({ chain });
-    const res = await post(app, { phone: PHONE, nonce: NONCE });
+    const res = await post(app, { phone: PHONE, salt: SALT });
 
     expect(res.statusCode).toBe(500);
     expect(res.body).not.toContain("gizli-stack-bilgisi");
@@ -164,7 +169,7 @@ describe("POST /api/lookup", () => {
 
   it("çok büyük gövdede 413 döner", async () => {
     const { app } = await makeApp();
-    const res = await post(app, { phone: PHONE, nonce: NONCE, pad: "x".repeat(5000) });
+    const res = await post(app, { phone: PHONE, salt: SALT, pad: "x".repeat(5000) });
     expect(res.statusCode).toBe(413);
   });
 });
@@ -174,7 +179,7 @@ describe("istek sınırı (rate limit)", () => {
     const { app } = await makeApp({ limits: { lookup: 3, global: 100 } });
     const codes: number[] = [];
     for (let i = 0; i < 4; i++) {
-      codes.push((await post(app, { phone: PHONE, nonce: NONCE })).statusCode);
+      codes.push((await post(app, { phone: PHONE, salt: SALT })).statusCode);
     }
     expect(codes.slice(0, 3).every((c) => c !== 429)).toBe(true);
     expect(codes[3]).toBe(429);
@@ -209,7 +214,7 @@ describe("CORS", () => {
 });
 
 describe("gizlilik: loglar", () => {
-  it("telefon numarası ve nonce loglara düşmez", async () => {
+  it("telefon numarası, salt ve nonce loglara düşmez", async () => {
     const lines: string[] = [];
     const stream = new Writable({
       write(chunk, _enc, cb) {
@@ -219,13 +224,14 @@ describe("gizlilik: loglar", () => {
     });
     const { app } = await makeApp({ logger: { level: "info", stream } });
 
-    await post(app, { phone: PHONE, nonce: NONCE });
-    await post(app, { phone: "05550001111", nonce: NONCE }); // hata yolu da loglanır
+    await post(app, { phone: PHONE, salt: SALT });
+    await post(app, { phone: "05550001111", salt: SALT }); // hata yolu da loglanır
 
     const all = lines.join("\n");
     expect(all.length).toBeGreaterThan(0); // loglama gerçekten çalışıyor
     expect(all).not.toContain("5550001111");
     expect(all).not.toContain("555 000 11 11");
+    expect(all).not.toContain(SALT);
     expect(all).not.toContain(NONCE);
     // İstemci IP'si de yazılmaz.
     expect(all).not.toContain("remoteAddress");
